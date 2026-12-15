@@ -81,7 +81,7 @@ jobs:
 
       - name: Direction E & RISC-V — Run qemu-riscv32 Linux ELFs AND Boot Bare-Metal UART OS on qemu-system-riscv32!
         run: |
-          sudo apt-get update && sudo apt-get install -y qemu-user qemu-system-misc
+          sudo apt-get update && sudo apt-get install -y qemu-user qemu-system-riscv
           chmod +x build/*.rv32.elf
           test "$(qemu-riscv32 ./build/lisp.rv32.elf || true)" = "fact(10)=3628800 fib(12)=144 closure=42"
           test "$(qemu-riscv32 ./build/lz77.rv32.elf || true)" = "LZ77 orig=86 tokens=37 roundtrip=OK"
