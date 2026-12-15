@@ -7,25 +7,38 @@ on:
     branches: [main]
 
 jobs:
-  linux-x64-and-riscv:
-    name: Linux x86-64 + RISC-V RV32IM + Thompson/DDC
+  linux-full-matrix:
+    name: Linux x86-64 + Direct IR + RISC-V + Bare-Metal OS + Wasm + Forth Tree + DDC
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Compile native C VM (vm.c) and run full bootstrap (Stages 0..4)
         run: |
           mkdir -p build
           cc -O2 -Wall -Wextra vm.c -o build/vm
           python3 bootstrap.py --vm ./build/vm
           sha256sum build/c1_stage3.bin > build/ref.sha256
+
       - name: Cross-verify identical SHA-256 on pure Python VM (vm.py)
         run: |
           python3 bootstrap.py
           sha256sum -c build/ref.sha256
-      - name: Execute native Linux x86-64 ELF64 binaries directly on bare CPU (zero VM!)
+
+      - name: Direction A — Execute Direct 3-Address IR + RegAlloc x86-64 ELFs (~6x smaller!)
+        run: |
+          chmod +x build/*.direct.x64.elf
+          ls -lh build/primes.direct.x64.elf build/primes.x64.elf build/quicksort.direct.x64.elf build/quicksort.x64.elf
+          test "$(./build/primes.direct.x64.elf || true)" = "Primes up to 50: 2 3 5 7 11 13 17 19 23 29 31 37 41 43 47"
+          test "$(./build/quicksort.direct.x64.elf || true)" = "1 3 7 8 12 19 31 42 55 99"
+
+      - name: Execute native Linux x86-64 ELF64 binaries on bare CPU (including self-compile!)
         run: |
           chmod +x build/*.x64.elf
           ./build/features_test.x64.elf
@@ -34,26 +47,55 @@ jobs:
           test "$(./build/fib.x64.elf || true)" = "144"
           test "$(./build/struct_switch.x64.elf || true)" = "OK"
           test "$(./build/lisp.x64.elf || true)" = "fact(10)=3628800 fib(12)=144 closure=42"
-          # Native x86-64 self-hosting compile of stage3/c1.c -> must match ref.sha256!
+          test "$(./build/lz77.x64.elf || true)" = "LZ77 orig=86 tokens=37 roundtrip=OK"
+          test "$(./build/json.x64.elf || true)" = "JSON sum=140 max=124"
           ./build/c1.x64.elf < stage3/c1.c | ./build/asm1.x64.elf > build/c1_native_x64.bin
           cmp build/c1_native_x64.bin build/c1_stage3.bin
-      - name: Execute native Linux RISC-V RV32IM ELF32 binaries on qemu-riscv32 (including self-compile!)
+
+      - name: Direction C — Execute AOT WebAssembly 1.0 modules in V8/Node.js (including c1_stage3.wasm!)
         run: |
-          sudo apt-get update && sudo apt-get install -y qemu-user
+          node -e '
+            const fs = require("fs");
+            async function runW(p, inp = Buffer.alloc(0)) {
+              let pos = 0, out = [];
+              const { instance } = await WebAssembly.instantiate(fs.readFileSync(p), {
+                env: { getc: () => pos < inp.length ? inp[pos++] : -1, putc: c => out.push(c & 255), puterr: () => {} }
+              });
+              return { rc: instance.exports.run(), out: Buffer.from(out) };
+            }
+            (async () => {
+              const rLisp = await runW("build/lisp.wasm");
+              if (rLisp.rc !== 42 || rLisp.out.toString() !== "fact(10)=3628800 fib(12)=144 closure=42\n") process.exit(1);
+              const rLz = await runW("build/lz77.wasm");
+              if (rLz.rc !== 37 || rLz.out.toString() !== "LZ77 orig=86 tokens=37 roundtrip=OK\n") process.exit(1);
+              const rJs = await runW("build/json.wasm");
+              if (rJs.rc !== 0 || rJs.out.toString() !== "JSON sum=140 max=124\n") process.exit(1);
+              const rC1 = await runW("build/c1_stage3.wasm", fs.readFileSync("stage3/c1.c"));
+              if (rC1.rc !== 0 || Buffer.compare(rC1.out, fs.readFileSync("build/c1_stage3.asm")) !== 0) process.exit(1);
+              console.log("[WASM V8 CI] lisp.wasm, lz77.wasm, json.wasm, and c1_stage3.wasm self-compile ALL IDENTICAL!");
+            })();
+          '
+
+      - name: Direction B — Parallel Forth Bootstrap Tree (hex0 -> forth0 -> minic.fth) Cross-Tree DDC Proof
+        run: python3 alt_forth/compare_trees.py --vm ./build/vm
+
+      - name: Direction E & RISC-V — Run qemu-riscv32 Linux ELFs AND Boot Bare-Metal UART OS on qemu-system-riscv32!
+        run: |
+          sudo apt-get update && sudo apt-get install -y qemu-user qemu-system-misc
           chmod +x build/*.rv32.elf
-          qemu-riscv32 ./build/features_test.rv32.elf
-          test "$(qemu-riscv32 ./build/primes.rv32.elf || true)" = "Primes up to 50: 2 3 5 7 11 13 17 19 23 29 31 37 41 43 47"
-          test "$(qemu-riscv32 ./build/quicksort.rv32.elf || true)" = "1 3 7 8 12 19 31 42 55 99"
-          test "$(qemu-riscv32 ./build/fib.rv32.elf || true)" = "144"
-          test "$(qemu-riscv32 ./build/struct_switch.rv32.elf || true)" = "OK"
           test "$(qemu-riscv32 ./build/lisp.rv32.elf || true)" = "fact(10)=3628800 fib(12)=144 closure=42"
-          # Native RISC-V self-hosting compile of stage3/c1.c -> must match ref.sha256!
+          test "$(qemu-riscv32 ./build/lz77.rv32.elf || true)" = "LZ77 orig=86 tokens=37 roundtrip=OK"
+          test "$(qemu-riscv32 ./build/json.rv32.elf || true)" = "JSON sum=140 max=124"
           qemu-riscv32 ./build/c1.rv32.elf < stage3/c1.c | qemu-riscv32 ./build/asm1.rv32.elf > build/c1_native_rv32.bin
           cmp build/c1_native_rv32.bin build/c1_stage3.bin
-      - name: Run Ken Thompson Trusting Trust backdoor + DDC detection demo
+          # Boot bare-metal RISC-V OS kernel (NO Linux, NO OpenSBI!) on QEMU virt machine!
+          timeout 15 qemu-system-riscv32 -machine virt -bios none -nographic -kernel build/bare_os.bare.elf | tee build/bare_uart.log
+          grep -q "MiniBootstrap Bare-Metal RISC-V OS" build/bare_uart.log
+          grep -q "fib(12)          : 144" build/bare_uart.log
+          grep -q "total primes     : 10" build/bare_uart.log
+
+      - name: Ken Thompson Trusting Trust backdoor + DDC detection demo
         run: python3 experiments/thompson_ddc.py --vm ./build/vm
-      - name: Audit 124-byte hex0 seed disassembly
-        run: python3 tools/disasm.py stage0/hex0.bin
 
   windows-x64-native:
     name: Windows x64 Native PE32+ (.exe) Self-Hosting

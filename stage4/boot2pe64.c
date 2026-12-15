@@ -23,7 +23,7 @@
 #define CODE_VA      0x00401200
 #define CODE_OFF     0x00000400  /* File offset of slot 0 (0x200 hdr + 0x200 stub) */
 
-char in_bin[65536];
+char in_bin[98304];
 int in_len;
 int out_pos;
 
@@ -116,7 +116,7 @@ void emit_call_rip(int cur_va, int target_va) {
 /* ======================== PE32+ HEADERS & RUNTIME ======================== */
 
 void emit_pe_headers(int text_vsize, int text_raw, int data_rva, int data_raw) {
-    int size_of_image = data_rva + 0x00120000;
+    int size_of_image = data_rva + 0x00130000;
 
     /* DOS Header (64 bytes, 0x000..0x03F) */
     put_u8('M'); put_u8('Z');
@@ -187,7 +187,7 @@ void emit_pe_headers(int text_vsize, int text_raw, int data_rva, int data_raw) {
 
     /* Section 1: .data (40B) */
     put_str_pad(".data", 8);
-    put_u32(0x00120000);
+    put_u32(0x00130000);
     put_u32(data_rva);
     put_u32(data_raw);
     put_u32(0x0200 + text_raw);
@@ -205,7 +205,7 @@ void emit_pe_runtime(int data_rva) {
     int iat_exit   = data_va + 0x0098; /* ExitProcess */
     int regs_va    = data_va + 0x0140; /* r14 */
     int embed_va   = data_va + 0x0200; /* embedded guest binary */
-    int gmem_va    = data_va + 0x10000; /* r15 (1 MiB guest RAM) */
+    int gmem_va    = data_va + 0x20000; /* r15 (1 MiB guest RAM) */
 
     /* --- Entrypoint _pe_start at TEXT_VA (0x00401000, file offset 0x0200) --- */
     /* sub rsp, 0x38 (align 16 + shadow space) */

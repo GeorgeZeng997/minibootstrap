@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>minibootstrap — 124B Seed to Self-Hosting C &amp; WebAssembly in Browser</title>
+<style>
+  :root { --bg:#0d1117; --card:#161b22; --border:#30363d; --fg:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --green:#3fb950; --red:#f85149; --yellow:#d29922; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.5; }
+  header { padding: 24px 32px; border-bottom: 1px solid var(--border); background: #010409; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+  header h1 { margin: 0; font-size: 22px; }
+  header p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+  a { color: var(--accent); text-decoration: none; }
+  main { max-width: 1120px; margin: 24px auto; padding: 0 20px 48px; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+  .tab { background: transparent; border: 1px solid transparent; color: var(--muted); padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 14px; font-weight: 600; }
+  .tab.active { background: var(--card); border-color: var(--border); color: var(--fg); }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-bottom: 16px; }
+  button.primary { background: #238636; color: #fff; border: 1px solid rgba(240,246,252,0.1); padding: 9px 18px; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 14px; }
+  button.primary:hover { background: #2ea043; }
+  button.primary:disabled { opacity: 0.5; cursor: not-allowed; }
+  button.secondary { background: #21262d; color: var(--fg); border: 1px solid var(--border); padding: 8px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+  select { background: #0d1117; color: var(--fg); border: 1px solid var(--border); padding: 8px 10px; border-radius: 6px; font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 14px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; }
+  .ok { color: var(--green); font-weight: 600; }
+  .warn { color: var(--yellow); font-weight: 600; }
+  .err { color: var(--red); font-weight: 600; }
+  textarea { width: 100%; min-height: 300px; background: #0d1117; color: var(--fg); border: 1px solid var(--border); border-radius: 8px; padding: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; resize: vertical; }
+  pre { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow-x: auto; font-size: 13px; margin: 10px 0 0; white-space: pre-wrap; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: #1f6feb33; color: var(--accent); border: 1px solid #1f6feb66; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>minibootstrap <span class="badge">Live Browser Playground</span></h1>
+    <p>From a 124-byte auditable binary seed (<code>hex0.bin</code>) to an optimizing self-hosting C compiler &amp; WebAssembly — running 100% locally in your browser.</p>
+  </div>
+  <a href="https://github.com/GeorgeZeng997/minibootstrap" target="_blank">GitHub Repository &rarr;</a>
+</header>
+
+<main>
+  <div class="tabs">
+    <button class="tab active" onclick="showTab('boot', this)">1. Full-Source Bootstrap</button>
+    <button class="tab" onclick="showTab('play', this)">2. MiniC-2 &rarr; WebAssembly IDE</button>
+    <button class="tab" onclick="showTab('seed', this)">3. Audit 124B hex0 Seed</button>
+  </div>
+
+  <!-- TAB 1: BOOTSTRAP -->
+  <div id="tab-boot" class="panel active">
+    <div class="card">
+      <div class="row">
+        <button id="btn-boot" class="primary" onclick="runFullBootstrap()">Run Full-Source Bootstrap in Browser</button>
+        <span id="boot-status" style="color:var(--muted); font-size:13px;">Ready — starts exclusively from the 124-byte <code>hex0.bin</code> seed.</span>
+      </div>
+      <table>
+        <thead><tr><th>Stage</th><th>Output Size</th><th>SHA-256 (prefix)</th><th>Time</th><th>Status</th></tr></thead>
+        <tbody id="boot-rows"></tbody>
+      </table>
+      <pre id="boot-summary" style="display:none;"></pre>
+    </div>
+  </div>
+
+  <!-- TAB 2: PLAYGROUND -->
+  <div id="tab-play" class="panel">
+    <div class="card">
+      <div class="row">
+        <label style="font-size:13px; color:var(--muted);">Example:</label>
+        <select id="ex-select" onchange="loadExample()">
+          <option value="examples/primes.c">examples/primes.c (Primes)</option>
+          <option value="examples/quicksort.c">examples/quicksort.c (Quicksort)</option>
+          <option value="examples/fib.c">examples/fib.c (Fibonacci)</option>
+          <option value="examples/struct_switch.c">examples/struct_switch.c (Struct / Enum / Switch)</option>
+          <option value="examples/lisp.c">examples/lisp.c (Recursive Lisp + Closures)</option>
+          <option value="examples/lz77.c">examples/lz77.c (LZ77 Compressor)</option>
+          <option value="examples/json.c">examples/json.c (JSON Parser + Func Ptrs)</option>
+        </select>
+        <button id="btn-run" class="primary" onclick="compileAndRunWasm()">Compile (c1 &rarr; asm1 &rarr; Wasm) &amp; Run</button>
+        <span id="play-status" style="color:var(--muted); font-size:13px;">Bootstrap first (auto-runs if needed).</span>
+      </div>
+      <textarea id="code-editor"></textarea>
+      <pre id="play-out">Output will appear here...</pre>
+    </div>
+  </div>
+
+  <!-- TAB 3: AUDIT -->
+  <div id="tab-seed" class="panel">
+    <div class="card">
+      <h3 style="margin-top:0;">The Only Binary Seed: <code>stage0/hex0.bin</code> (124 bytes = 31 fixed-width instructions)</h3>
+      <p style="color:var(--muted); font-size:14px;">Every single higher stage (<code>hex1</code>, <code>asm0</code>, <code>c0</code>, <code>c1</code>, <code>asm1</code>, <code>boot2wasm</code>) is plain-text source compiled strictly from this 124-byte seed.</p>
+      <pre id="hex0-view"></pre>
+    </div>
+  </div>
+</main>
+
+<script src="bundle.js"></script>
+<script>
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const BUNDLE = window.MINIBOOTSTRAP_BUNDLE;
+const ARTIFACTS = {};
+
+function showTab(id, btn) {
+  document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+  document.getElementById('tab-' + id).classList.add('active');
+  btn.classList.add('active');
+}
+
+function b64ToBytes(b64) {
+  const s = atob(b64);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+async function sha256Hex(bytes) {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Faithful 16-opcode BootCPU-32 VM in JS (identical semantics to vm.py & vm.c)
+function runVM(program, stdinBytes) {
+  const mem = new Uint8Array(1024 * 1024);
+  mem.set(program, 0);
+  const dv = new DataView(mem.buffer);
+  const regs = new Uint32Array(16);
+  regs[15] = 0x000F0000;
+  let pc = 0, inPos = 0;
+  const out = [], err = [];
+
+  for (let step = 0; step < 200000000; step++) {
+    const insn = dv.getUint32(pc, false);
+    pc = (pc + 4) >>> 0;
+    const op = (insn >>> 24) & 0xFF;
+    const rd = (insn >>> 20) & 0xF;
+    const rs = (insn >>> 16) & 0xF;
+    const imm16 = insn & 0xFFFF;
+    const simm = (imm16 << 16) >> 16;
+
+    if (op === 0x00) {
+      if (imm16 === 0) return { code: regs[rs] | 0, out: new Uint8Array(out), err: new Uint8Array(err), steps: step + 1 };
+      else if (imm16 === 1) { if (rd) regs[rd] = (inPos < stdinBytes.length ? stdinBytes[inPos++] : 0xFFFFFFFF) >>> 0; }
+      else if (imm16 === 2) out.push(regs[rs] & 0xFF);
+      else if (imm16 === 3) err.push(regs[rs] & 0xFF);
+    } else if (op === 0x01) {
+      const rt = (imm16 >>> 8) & 0xF, fn = imm16 & 0xFF;
+      const a = regs[rs], b = regs[rt], sa = a | 0, sb = b | 0;
+      let res = 0;
+      switch (fn) {
+        case 0: res = (a + b) >>> 0; break;
+        case 1: res = (a - b) >>> 0; break;
+        case 2: res = Math.imul(sa, sb) >>> 0; break;
+        case 3: res = Math.trunc(sa / sb) >>> 0; break;
+        case 4: res = (sa % sb) >>> 0; break;
+        case 5: res = (a & b) >>> 0; break;
+        case 6: res = (a | b) >>> 0; break;
+        case 7: res = (a ^ b) >>> 0; break;
+        case 8: res = (a << (b & 31)) >>> 0; break;
+        case 9: res = (a >>> (b & 31)) >>> 0; break;
+        case 10: res = (sa >> (b & 31)) >>> 0; break;
+        case 11: res = (a === b) ? 1 : 0; break;
+        case 12: res = (a !== b) ? 1 : 0; break;
+        case 13: res = (sa < sb) ? 1 : 0; break;
+        case 14: res = (sa <= sb) ? 1 : 0; break;
+        case 15: res = (sa > sb) ? 1 : 0; break;
+        case 16: res = (sa >= sb) ? 1 : 0; break;
+      }
+      if (rd) regs[rd] = res;
+    } else if (op === 0x02) { if (rd) regs[rd] = (regs[rs] + simm) >>> 0; }
+    else if (op === 0x03) { if (rd) regs[rd] = ((imm16 << 16) | (regs[rs] & 0xFFFF)) >>> 0; }
+    else if (op === 0x04) { if (rd) regs[rd] = (regs[rs] | imm16) >>> 0; }
+    else if (op === 0x05) { if (rd) regs[rd] = (regs[rs] & imm16) >>> 0; }
+    else if (op === 0x06) { if (rd) regs[rd] = (regs[rs] << (imm16 & 31)) >>> 0; }
+    else if (op === 0x07) { if (rd) regs[rd] = (regs[rs] >>> (imm16 & 31)) >>> 0; }
+    else if (op === 0x08) { if (rd) regs[rd] = dv.getUint32((regs[rs] + simm) >>> 0, false); }
+    else if (op === 0x09) { dv.setUint32((regs[rs] + simm) >>> 0, regs[rd], false); }
+    else if (op === 0x0A) { if (rd) regs[rd] = mem[(regs[rs] + simm) >>> 0]; }
+    else if (op === 0x0B) { mem[(regs[rs] + simm) >>> 0] = regs[rd] & 0xFF; }
+    else if (op === 0x0C) { if (regs[rd] === regs[rs]) pc = (pc + simm * 4) >>> 0; }
+    else if (op === 0x0D) { if (regs[rd] !== regs[rs]) pc = (pc + simm * 4) >>> 0; }
+    else if (op === 0x0E) { if ((regs[rd] | 0) < (regs[rs] | 0)) pc = (pc + simm * 4) >>> 0; }
+    else if (op === 0x0F) {
+      const target = (rs === 0) ? ((pc + simm * 4) >>> 0) : ((regs[rs] + simm) >>> 0);
+      if (rd) regs[rd] = pc;
+      pc = target;
+    }
+  }
+  throw new Error('VM max steps exceeded');
+}
+
+async function runWasmBytes(wasmBytes, stdinBytes = new Uint8Array(0)) {
+  let pos = 0;
+  const out = [], err = [];
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {
+    env: {
+      getc: () => (pos < stdinBytes.length ? stdinBytes[pos++] : -1),
+      putc: (c) => out.push(c & 0xFF),
+      puterr: (c) => err.push(c & 0xFF),
+    }
+  });
+  const code = instance.exports.run();
+  return { code, out: new Uint8Array(out), err: new Uint8Array(err) };
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function addRow(label, bytes, dtMs, statusText, cls='ok') {
+  const h = await sha256Hex(bytes);
+  const tr = document.createElement('tr');
+  tr.innerHTML = `<td>${label}</td><td>${bytes.length.toLocaleString()} B</td><td>${h.slice(0,16)}</td><td>${dtMs.toFixed(0)} ms</td><td class="${cls}">${statusText}</td>`;
+  document.getElementById('boot-rows').appendChild(tr);
+  await sleep(10);
+  return h;
+}
+
+async function runFullBootstrap() {
+  const btn = document.getElementById('btn-boot');
+  const st = document.getElementById('boot-status');
+  const tbody = document.getElementById('boot-rows');
+  const sum = document.getElementById('boot-summary');
+  btn.disabled = true;
+  tbody.innerHTML = '';
+  sum.style.display = 'none';
+
+  const tAll = performance.now();
+  const hex0 = b64ToBytes(BUNDLE.hex0_b64);
+  const f = name => enc.encode(BUNDLE.files[name]);
+
+  const step = async (label, prog, input, note='OK') => {
+    st.textContent = 'Running ' + label + '...';
+    await sleep(10);
+    const t0 = performance.now();
+    const r = runVM(prog, input);
+    if (r.code !== 0 || r.err.length) throw new Error(label + ' failed: ' + dec.decode(r.err));
+    const h = await addRow(label, r.out, performance.now() - t0, note);
+    return { bytes: r.out, hash: h };
+  };
+
+  try {
+    const s0 = await step('0.0 hex0 -> hex0 (self-verify)', hex0, f('stage0/hex0.hex0'), 'SELF-IDENTICAL');
+    const s05 = await step('0.5 hex0 -> hex1', hex0, f('stage0/hex1.hex0'));
+    const s1 = await step('1.0 hex1 -> asm0', s05.bytes, f('stage1/asm0.hex1'));
+    const s2 = await step('2.0 asm0 -> c0', s1.bytes, f('stage2/c0.asm'));
+    const s31a = await step('3.1a c0 -> c1_stage1.asm', s2.bytes, f('stage3/c1.c'));
+    const s31b = await step('3.1b asm0 -> c1_stage1.bin', s1.bytes, s31a.bytes);
+    const s32a = await step('3.2a c1_s1 -> c1_stage2.asm', s31b.bytes, f('stage3/c1.c'));
+    const s32b = await step('3.2b asm0 -> c1_stage2.bin', s1.bytes, s32a.bytes, `-${((s31b.bytes.length - s32b_placeholder(s32a))*0).toFixed(0) || ''}`);
+    // Update clean row text
+    tbody.lastChild.lastChild.textContent = `-${((1 - s32b.bytes.length / s31b.bytes.length) * 100).toFixed(1)}% shrink`;
+
+    const s33a = await step('3.3a c1_s2 -> c1_stage3.asm', s32b.bytes, f('stage3/c1.c'));
+    const s33b = await step('3.3b asm0 -> c1_stage3.bin', s1.bytes, s33a.bytes, s33b_check(s32b, s33a));
+    if (s32b.hash !== s33b.hash) throw new Error('3-stage fixed point mismatch!');
+    tbody.lastChild.lastChild.textContent = 'FIXED POINT (s2==s3) ✓';
+
+    const s41a = await step('4.1a c1_s3 -> asm1.asm', s33b.bytes, f('stage4/asm1.c'));
+    const s41b = await step('4.1b asm0 -> asm1.bin', s1.bytes, s41a.bytes);
+    const s42a = await step('4.2a c1_s3 -> boot2wasm.asm', s33b.bytes, f('stage4/boot2wasm.c'));
+    const s42b = await step('4.2b asm1 -> boot2wasm.bin', s41b.bytes, s42a.bytes);
+
+    // AOT compile c1_stage3 itself to native browser WebAssembly!
+    const c1Wasm = await step('4.3  boot2wasm -> c1_stage3.wasm', s42b.bytes, s33b.bytes, 'AOT WASM READY');
+    const asm1Wasm = await step('4.4  boot2wasm -> asm1.wasm', s42b.bytes, s41b.bytes, 'AOT WASM READY');
+    const b2wWasm = await step('4.5  boot2wasm -> boot2wasm.wasm', s42b.bytes, s42b.bytes, 'AOT WASM READY');
+
+    ARTIFACTS.c1Wasm = c1Wasm.bytes;
+    ARTIFACTS.asm1Wasm = asm1Wasm.bytes;
+    ARTIFACTS.b2wWasm = b2wWasm.bytes;
+    ARTIFACTS.ready = true;
+
+    sum.style.display = 'block';
+    sum.textContent =
+      `ALL STAGES VERIFIED IN BROWSER in ${((performance.now() - tAll)/1000).toFixed(2)}s!\n` +
+      `  Stage 0 hex0.bin SHA-256 : ${s0.hash}\n` +
+      `  Stage 3 Fixed Point      : ${s33b.hash}\n` +
+      `  AOT WebAssembly Toolchain: c1_stage3.wasm (${c1Wasm.bytes.length} B), asm1.wasm (${asm1Wasm.bytes.length} B)\n` +
+      `Switch to Tab 2 to compile & run MiniC-2 / MiniLisp programs in live WebAssembly!`;
+    st.innerHTML = '<span class="ok">Bootstrap complete — AOT WebAssembly toolchain live!</span>';
+  } catch (e) {
+    st.innerHTML = `<span class="err">Error: ${e.message}</span>`;
+  }
+  btn.disabled = false;
+}
+function s32b_placeholder() { return 0; }
+function s33b_check() { return 'OK'; }
+
+function loadExample() {
+  const key = document.getElementById('ex-select').value;
+  document.getElementById('code-editor').value = BUNDLE.files[key];
+}
+
+async function compileAndRunWasm() {
+  const outEl = document.getElementById('play-out');
+  const st = document.getElementById('play-status');
+  if (!ARTIFACTS.ready) {
+    st.textContent = 'Running one-time bootstrap first...';
+    await runFullBootstrap();
+    if (!ARTIFACTS.ready) return;
+  }
+  try {
+    const src = enc.encode(document.getElementById('code-editor').value);
+    const t0 = performance.now();
+    const rAsm = await runWasmBytes(ARTIFACTS.c1Wasm, src);
+    if (rAsm.code !== 0 || rAsm.err.length) throw new Error('c1 error:\n' + dec.decode(rAsm.err));
+    const rBin = await runWasmBytes(ARTIFACTS.asm1Wasm, rAsm.out);
+    if (rBin.code !== 0 || rBin.err.length) throw new Error('asm1 error:\n' + dec.decode(rBin.err));
+    const rWasm = await runWasmBytes(ARTIFACTS.b2wWasm, rBin.out);
+    if (rWasm.code !== 0 || rWasm.err.length) throw new Error('boot2wasm error:\n' + dec.decode(rWasm.err));
+    const tComp = performance.now() - t0;
+
+    const tRun0 = performance.now();
+    const rExec = await runWasmBytes(rWasm.out);
+    const tRun = performance.now() - tRun0;
+
+    st.innerHTML = `<span class="ok">Compiled to ${rWasm.out.length}B Wasm in ${tComp.toFixed(1)}ms, ran in ${tRun.toFixed(2)}ms (exit=${rExec.code})</span>`;
+    outEl.textContent = dec.decode(rExec.out) || '(no stdout)';
+  } catch (e) {
+    st.innerHTML = `<span class="err">Failed</span>`;
+    outEl.textContent = e.message;
+  }
+}
+
+document.getElementById('hex0-view').textContent = BUNDLE.files['stage0/hex0.hex0'];
+loadExample();
+</script>
+</body>
+</html>

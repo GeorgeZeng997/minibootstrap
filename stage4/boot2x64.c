@@ -24,7 +24,7 @@
 #define GUEST_MEM_VA 0x00600000
 #define TOTAL_MEM    0x00300000
 
-char in_bin[65536];
+char in_bin[98304];
 int in_len;
 int out_pos;
 

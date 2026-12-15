@@ -49,6 +49,11 @@ int sw_lbls[256];
 int sw_cnt;
 int sw_cur_def;
 
+/* Typedef alias table */
+char td_names[1024];  /* 32 * 32 */
+int td_ty[32];
+int td_cnt;
+
 char strpool[12288];
 int strpool_len;
 int stroffs[512];
@@ -296,6 +301,22 @@ int find_field(int sid, char *fname) {
         i = i + 1;
     }
     return -1;
+}
+
+int find_typedef(char *name) {
+    int c0 = name[0];
+    int i = td_cnt - 1;
+    while (i >= 0) {
+        if (td_names[i * 32] == c0 && streq(td_names + i * 32, name)) return i;
+        i = i - 1;
+    }
+    return -1;
+}
+
+void add_typedef(char *name, int ty) {
+    strcpy_to(td_names + td_cnt * 32, name);
+    td_ty[td_cnt] = ty;
+    td_cnt = td_cnt + 1;
 }
 
 /* ======================== PEEPHOLE OPTIMIZER ======================== */
@@ -663,6 +684,12 @@ void next_tok() {
                 if (streq(tokstr, "default")) { tok = 143; return; }
                 if (streq(tokstr, "struct")) { tok = 144; return; }
                 if (streq(tokstr, "sizeof")) { tok = 146; return; }
+                if (streq(tokstr, "union")) { tok = 147; return; }
+                if (streq(tokstr, "typedef")) { tok = 148; return; }
+                if (streq(tokstr, "const") || streq(tokstr, "static") || streq(tokstr, "unsigned") || streq(tokstr, "signed")) {
+                    next_tok();
+                    return;
+                }
                 idx = find_define(tokstr);
                 if (idx >= 0) {
                     tok = 2;
@@ -708,14 +735,34 @@ void expect(int t) {
 
 /* ======================== TYPE PARSER ======================== */
 
-/* Returns: 0=int/void, 1=char*, 2=int*, 11=char, 100+sid=struct S, 200+sid=struct S* */
+int is_type_start() {
+    if (tok == 10 || tok == 11 || tok == 12 || tok == 144 || tok == 147) return 1;
+    if (tok == 1 && find_typedef(tokstr) >= 0) return 1;
+    return 0;
+}
+
+/* Returns: 0=int/void, 1=char*, 2=int*, 11=char, 100+sid=struct/union S, 200+sid=struct/union S* */
 int parse_type() {
     int base = tok;
     int sid = 0;
+    int tdi = 0;
+    if (base == 1) {
+        tdi = find_typedef(tokstr);
+        if (tdi < 0) die("expected type");
+        sid = td_ty[tdi];
+        next_tok();
+        if (tok == '*') {
+            next_tok();
+            if (sid == 11) return 1;
+            if (sid >= 100 && sid < 200) return 200 + (sid - 100);
+            return 2;
+        }
+        return sid;
+    }
     next_tok();
-    if (base == 144) { /* struct Name [*] */
+    if (base == 144 || base == 147) { /* struct/union Name [*] */
         sid = find_struct(tokstr);
-        if (sid < 0) die("unknown struct");
+        if (sid < 0) die("unknown struct/union");
         expect(1);
         if (tok == '*') {
             next_tok();
@@ -766,10 +813,12 @@ void parse_enum_def() {
     expect(';');
 }
 
-void parse_struct_def(char *sname) {
+void parse_struct_def(char *sname, int is_union) {
     int sid = st_cnt;
     int off = 0;
+    int max_sz = 0;
     int fty = 0;
+    int fsz = 0;
     st_cnt = st_cnt + 1;
     strcpy_to(st_names + sid * 32, sname);
     st_fstart[sid] = sf_cnt;
@@ -777,22 +826,29 @@ void parse_struct_def(char *sname) {
     expect('{');
     while (tok != 0 && tok != '}') {
         fty = parse_type();
-        if (fty != 11) {
+        if (is_union == 0 && fty != 11) {
             off = ((off + 3) >> 2) << 2;
         }
         strcpy_to(sf_names + sf_cnt * 32, tokstr);
         sf_ty[sf_cnt] = fty;
-        sf_off[sf_cnt] = off;
+        if (is_union) sf_off[sf_cnt] = 0;
+        else sf_off[sf_cnt] = off;
         sf_cnt = sf_cnt + 1;
         st_fcount[sid] = st_fcount[sid] + 1;
         expect(1);
         expect(';');
-        if (fty == 11) off = off + 1;
-        else off = off + 4;
+        if (fty == 11) fsz = 1;
+        else fsz = 4;
+        if (is_union) {
+            if (fsz > max_sz) max_sz = fsz;
+        } else {
+            off = off + fsz;
+        }
     }
     expect('}');
     expect(';');
-    st_size[sid] = ((off + 3) >> 2) << 2;
+    if (is_union) st_size[sid] = ((max_sz + 3) >> 2) << 2;
+    else st_size[sid] = ((off + 3) >> 2) << 2;
 }
 
 /* ======================== CODEGEN HELPERS ======================== */
@@ -958,7 +1014,7 @@ void parse_primary() {
     strcpy_to(name, tokstr);
     next_tok();
 
-    /* Function call: name(args...) */
+    /* Function call: name(args...) — supports direct call AND function pointer callr! */
     if (tok == '(') {
         next_tok();
         argc = 0;
@@ -974,9 +1030,21 @@ void parse_primary() {
             }
         }
         expect(')');
-        out_str("  call f_");
-        out_str(name);
-        out_ch('\n');
+        li = find_local(name);
+        if (li >= 0) {
+            emit_var_load(1, lsym_ty[li], lsym_off[li], name);
+            out_str("  callr r1\n");
+        } else {
+            gi = find_global(name);
+            if (gi >= 0) {
+                emit_var_load(0, gsym_ty[gi], 0, name);
+                out_str("  callr r1\n");
+            } else {
+                out_str("  call f_");
+                out_str(name);
+                out_ch('\n');
+            }
+        }
         if (argc > 0) {
             out_str("  addi r15, r15, ");
             out_int(argc * 4);
@@ -1189,8 +1257,13 @@ void parse_unary() {
             out_str("  addi r1, r13, ");
             out_int(lsym_off[li]);
             out_ch('\n');
-        } else {
+        } else if (find_global(tokstr) >= 0) {
             out_str("  la r1, g_");
+            out_str(tokstr);
+            out_ch('\n');
+        } else {
+            /* Function pointer address: &func_name -> la r1, f_func_name */
+            out_str("  la r1, f_");
             out_str(tokstr);
             out_ch('\n');
         }
@@ -1586,7 +1659,7 @@ void parse_stmt() {
         return;
     }
 
-    if (tok == 10 || tok == 11 || tok == 144) {
+    if (is_type_start()) {
         parse_local_decl();
         expect(';');
         return;
@@ -1749,7 +1822,7 @@ void parse_stmt() {
         next_tok();
         expect('(');
         /* init */
-        if (tok == 10 || tok == 11) {
+        if (is_type_start()) {
             parse_local_decl();
         } else if (tok != ';') {
             parse_expr();
@@ -1856,22 +1929,34 @@ void parse_top() {
         return;
     }
 
-    if (tok == 144) { /* struct Name { ... }; OR struct Name var... */
+    if (tok == 148) { /* typedef <type> <alias>; */
+        int tty = 0;
+        next_tok();
+        tty = parse_type();
+        add_typedef(tokstr, tty);
+        expect(1);
+        expect(';');
+        return;
+    }
+
+    if (tok == 144 || tok == 147) { /* struct/union Name { ... }; OR struct/union Name var... */
+        int is_u = 0;
         int sslot = nstk_top;
         char *sname = 0;
+        if (tok == 147) is_u = 1;
         next_tok();
         nstk_top = nstk_top + 32;
         sname = nstk + sslot;
         strcpy_to(sname, tokstr);
         expect(1);
         if (tok == '{') {
-            parse_struct_def(sname);
+            parse_struct_def(sname, is_u);
             nstk_top = nstk_top - 32;
             return;
         }
-        /* Otherwise it is a global variable or function returning struct S / struct S* */
+        /* Otherwise it is a global variable or function returning struct/union S / S* */
         int sid = find_struct(sname);
-        if (sid < 0) die("unknown struct");
+        if (sid < 0) die("unknown struct/union");
         nstk_top = nstk_top - 32;
         if (tok == '*') {
             next_tok();

@@ -37,7 +37,7 @@
 #define RT_STW     0x000100E0
 #define RT_SYS     0x00010110
 
-char in_bin[65536];
+char in_bin[98304];
 int in_len;
 
 /* Current output byte position in the ELF file */
