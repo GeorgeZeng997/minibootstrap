@@ -85,9 +85,17 @@ void out_ch(int c) {
 
 void out_str(char *s) {
     int i = 0;
-    while (s[i] != 0) {
-        out_ch(s[i]);
-        i = i + 1;
+    if (out_mode == 0) {
+        while (s[i] != 0) {
+            putc(s[i]);
+            i = i + 1;
+        }
+    } else {
+        while (s[i] != 0) {
+            fbuf[fbuf_len] = s[i];
+            fbuf_len = fbuf_len + 1;
+            i = i + 1;
+        }
     }
 }
 
@@ -195,9 +203,10 @@ void emit_pop_r2() {
 /* ======================== SYMBOL & MACRO TABLES ======================== */
 
 int find_define(char *name) {
+    int c0 = name[0];
     int i = def_cnt - 1;
     while (i >= 0) {
-        if (streq(def_names + i * 32, name)) return i;
+        if (def_names[i * 32] == c0 && streq(def_names + i * 32, name)) return i;
         i = i - 1;
     }
     return -1;
@@ -210,9 +219,10 @@ void add_define(char *name, int val) {
 }
 
 int find_global(char *name) {
+    int c0 = name[0];
     int i = 0;
     while (i < gsym_cnt) {
-        if (streq(gsym_names + i * 32, name)) return i;
+        if (gsym_names[i * 32] == c0 && streq(gsym_names + i * 32, name)) return i;
         i = i + 1;
     }
     return -1;
@@ -228,9 +238,10 @@ void add_global(char *name, int ty, int sz, int has_init, int init_val) {
 }
 
 int find_local(char *name) {
+    int c0 = name[0];
     int i = lsym_cnt - 1;
     while (i >= 0) {
-        if (streq(lsym_names + i * 32, name)) return i;
+        if (lsym_names[i * 32] == c0 && streq(lsym_names + i * 32, name)) return i;
         i = i - 1;
     }
     return -1;
@@ -771,12 +782,23 @@ void parse_unary() {
     }
     if (tok == '!') {
         next_tok();
+        if (tok == 2) {
+            if (tok_val == 0) emit_const(1);
+            else emit_const(0);
+            next_tok();
+            return;
+        }
         parse_unary();
         out_str("  eq r1, r1, r0\n");
         return;
     }
     if (tok == '~') {
         next_tok();
+        if (tok == 2) {
+            emit_const(-tok_val - 1);
+            next_tok();
+            return;
+        }
         parse_unary();
         out_str("  ldi r2, -1\n  xor r1, r1, r2\n");
         return;
@@ -830,87 +852,202 @@ void parse_unary() {
     parse_primary();
 }
 
+/* Peek next non-space char in source to verify a literal RHS has no tighter operator */
+int peek_ch() {
+    int p = src_pos;
+    while (src[p] == ' ' || src[p] == '\t') {
+        p = p + 1;
+    }
+    return src[p];
+}
+
+int is_cmp_delim(int c) {
+    if (c == ')' || c == ';' || c == ',' || c == ']' || c == '?' || c == ':') return 1;
+    if (c == '&' || c == '|' || c == '^') return 1;
+    return 0;
+}
+
 void parse_mul() {
     int op = 0;
+    int v = 0;
     parse_unary();
     while (tok == '*' || tok == '/' || tok == '%') {
         op = tok;
         next_tok();
-        emit_push();
-        parse_unary();
-        emit_pop_r2();
-        if (op == '*') out_str("  mul r1, r2, r1\n");
-        else if (op == '/') out_str("  div r1, r2, r1\n");
-        else out_str("  mod r1, r2, r1\n");
+        if (tok == 2 && tok_val >= -32768 && tok_val <= 32767) {
+            v = tok_val;
+            next_tok();
+            if (op == '*' && v == 1) {
+                /* x * 1 -> no-op */
+            } else if (op == '/' && v == 1) {
+                /* x / 1 -> no-op */
+            } else if (op == '*' && v == 2) {
+                out_str("  shli r1, r1, 1\n");
+            } else if (op == '*' && v == 4) {
+                out_str("  shli r1, r1, 2\n");
+            } else if (op == '*' && v == 8) {
+                out_str("  shli r1, r1, 3\n");
+            } else if (op == '*' && v == 16) {
+                out_str("  shli r1, r1, 4\n");
+            } else if (op == '*' && v == 32) {
+                out_str("  shli r1, r1, 5\n");
+            } else {
+                out_str("  ldi r2, ");
+                out_int(v);
+                out_ch('\n');
+                if (op == '*') out_str("  mul r1, r1, r2\n");
+                else if (op == '/') out_str("  div r1, r1, r2\n");
+                else out_str("  mod r1, r1, r2\n");
+            }
+        } else {
+            emit_push();
+            parse_unary();
+            emit_pop_r2();
+            if (op == '*') out_str("  mul r1, r2, r1\n");
+            else if (op == '/') out_str("  div r1, r2, r1\n");
+            else out_str("  mod r1, r2, r1\n");
+        }
     }
 }
 
 void parse_add() {
     int op = 0;
+    int v = 0;
+    int nc = 0;
     parse_mul();
     while (tok == '+' || tok == '-') {
         op = tok;
         next_tok();
-        emit_push();
-        parse_mul();
-        emit_pop_r2();
-        if (op == '+') out_str("  add r1, r2, r1\n");
-        else out_str("  sub r1, r2, r1\n");
+        nc = peek_ch();
+        if (tok == 2 && nc != '*' && nc != '/' && nc != '%' && tok_val >= -32767 && tok_val <= 32767) {
+            v = tok_val;
+            next_tok();
+            if (op == '-') v = -v;
+            if (v != 0) {
+                out_str("  addi r1, r1, ");
+                out_int(v);
+                out_ch('\n');
+            }
+        } else {
+            emit_push();
+            parse_mul();
+            emit_pop_r2();
+            if (op == '+') out_str("  add r1, r2, r1\n");
+            else out_str("  sub r1, r2, r1\n");
+        }
     }
 }
 
 void parse_shift() {
     int op = 0;
+    int v = 0;
+    int nc = 0;
     parse_add();
     while (tok == 26 || tok == 27) {
         op = tok;
         next_tok();
-        emit_push();
-        parse_add();
-        emit_pop_r2();
-        if (op == 26) out_str("  shl r1, r2, r1\n");
-        else out_str("  sar r1, r2, r1\n");
+        nc = peek_ch();
+        if (op == 26 && tok == 2 && nc != '*' && nc != '/' && nc != '%' && nc != '+' && nc != '-') {
+            v = tok_val & 31;
+            next_tok();
+            if (v != 0) {
+                out_str("  shli r1, r1, ");
+                out_int(v);
+                out_ch('\n');
+            }
+        } else {
+            emit_push();
+            parse_add();
+            emit_pop_r2();
+            if (op == 26) out_str("  shl r1, r2, r1\n");
+            else out_str("  sar r1, r2, r1\n");
+        }
     }
 }
 
 void parse_rel() {
     int op = 0;
+    int v = 0;
     parse_shift();
     while (tok == '<' || tok == '>' || tok == 22 || tok == 23) {
         op = tok;
         next_tok();
-        emit_push();
-        parse_shift();
-        emit_pop_r2();
-        if (op == '<') out_str("  lt r1, r2, r1\n");
-        else if (op == 22) out_str("  le r1, r2, r1\n");
-        else if (op == '>') out_str("  gt r1, r2, r1\n");
-        else out_str("  ge r1, r2, r1\n");
+        if (tok == 2 && tok_val >= -32768 && tok_val <= 32767 && is_cmp_delim(peek_ch())) {
+            v = tok_val;
+            next_tok();
+            if (v == 0) {
+                if (op == '<') out_str("  lt r1, r1, r0\n");
+                else if (op == 22) out_str("  le r1, r1, r0\n");
+                else if (op == '>') out_str("  gt r1, r1, r0\n");
+                else out_str("  ge r1, r1, r0\n");
+            } else {
+                out_str("  ldi r2, ");
+                out_int(v);
+                out_ch('\n');
+                if (op == '<') out_str("  lt r1, r1, r2\n");
+                else if (op == 22) out_str("  le r1, r1, r2\n");
+                else if (op == '>') out_str("  gt r1, r1, r2\n");
+                else out_str("  ge r1, r1, r2\n");
+            }
+        } else {
+            emit_push();
+            parse_shift();
+            emit_pop_r2();
+            if (op == '<') out_str("  lt r1, r2, r1\n");
+            else if (op == 22) out_str("  le r1, r2, r1\n");
+            else if (op == '>') out_str("  gt r1, r2, r1\n");
+            else out_str("  ge r1, r2, r1\n");
+        }
     }
 }
 
 void parse_eq() {
     int op = 0;
+    int v = 0;
     parse_rel();
     while (tok == 20 || tok == 21) {
         op = tok;
         next_tok();
-        emit_push();
-        parse_rel();
-        emit_pop_r2();
-        if (op == 20) out_str("  eq r1, r2, r1\n");
-        else out_str("  ne r1, r2, r1\n");
+        if (tok == 2 && tok_val >= -32768 && tok_val <= 32767 && is_cmp_delim(peek_ch())) {
+            v = tok_val;
+            next_tok();
+            if (v == 0) {
+                if (op == 20) out_str("  eq r1, r1, r0\n");
+                else out_str("  ne r1, r1, r0\n");
+            } else {
+                out_str("  ldi r2, ");
+                out_int(v);
+                out_ch('\n');
+                if (op == 20) out_str("  eq r1, r1, r2\n");
+                else out_str("  ne r1, r1, r2\n");
+            }
+        } else {
+            emit_push();
+            parse_rel();
+            emit_pop_r2();
+            if (op == 20) out_str("  eq r1, r2, r1\n");
+            else out_str("  ne r1, r2, r1\n");
+        }
     }
 }
 
 void parse_bitand() {
+    int v = 0;
     parse_eq();
     while (tok == '&') {
         next_tok();
-        emit_push();
-        parse_eq();
-        emit_pop_r2();
-        out_str("  and r1, r2, r1\n");
+        if (tok == 2 && tok_val >= 0 && tok_val <= 65535 && is_cmp_delim(peek_ch())) {
+            v = tok_val;
+            next_tok();
+            out_str("  andi r1, r1, ");
+            out_int(v);
+            out_ch('\n');
+        } else {
+            emit_push();
+            parse_eq();
+            emit_pop_r2();
+            out_str("  and r1, r2, r1\n");
+        }
     }
 }
 
@@ -926,13 +1063,24 @@ void parse_bitxor() {
 }
 
 void parse_bitor() {
+    int v = 0;
+    int nc = 0;
     parse_bitxor();
     while (tok == '|') {
         next_tok();
-        emit_push();
-        parse_bitxor();
-        emit_pop_r2();
-        out_str("  or r1, r2, r1\n");
+        nc = peek_ch();
+        if (tok == 2 && tok_val >= 0 && tok_val <= 65535 && nc != '&' && nc != '^' && is_cmp_delim(nc)) {
+            v = tok_val;
+            next_tok();
+            out_str("  ori r1, r1, ");
+            out_int(v);
+            out_ch('\n');
+        } else {
+            emit_push();
+            parse_bitxor();
+            emit_pop_r2();
+            out_str("  or r1, r2, r1\n");
+        }
     }
 }
 
@@ -1359,19 +1507,29 @@ int main() {
     }
     out_str("  .align4\n");
 
-    /* Emit globals */
+    /* Emit initialized globals (.data) first */
     i = 0;
     while (i < gsym_cnt) {
-        out_str(":g_");
-        out_str(gsym_names + i * 32);
         if (gsym_has_init[i]) {
+            out_str(":g_");
+            out_str(gsym_names + i * 32);
             out_str("\n  .word ");
             out_int(gsym_init[i]);
             out_ch('\n');
-        } else {
-            out_str("\n  .zero ");
-            out_int(gsym_sz[i]);
-            out_str("\n  .align4\n");
+        }
+        i = i + 1;
+    }
+
+    /* Emit zero-initialized globals & arrays in .bss (0 bytes on disk!) */
+    i = 0;
+    while (i < gsym_cnt) {
+        if (!gsym_has_init[i]) {
+            int sz = ((gsym_sz[i] + 3) >> 2) << 2;
+            out_str(":g_");
+            out_str(gsym_names + i * 32);
+            out_str("\n  .bss ");
+            out_int(sz);
+            out_ch('\n');
         }
         i = i + 1;
     }

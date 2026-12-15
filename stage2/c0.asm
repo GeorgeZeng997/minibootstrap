@@ -1882,12 +1882,15 @@
   call emit_str
   addi r1, r5, 8
   call emit_str
-  la r1, s_g_zero
+  la r1, s_g_bss
   call emit_str
-  ldw r1, r5, 4          # size
+  ldw r1, r5, 4          # size rounded up to 4-byte alignment: (sz+3) & ~3
+  addi r1, r1, 3
+  shri r1, r1, 2
+  shli r1, r1, 2
   call emit_int
-  la r1, s_g_end
-  call emit_str
+  ldi r1, 10
+  putc r1
   addi r5, r5, 40
   addi r6, r6, -1
   jmp eg_loop
@@ -2047,7 +2050,5 @@
   .str "  .align4\n"
 :s_g_lbl
   .str ":g_"
-:s_g_zero
-  .str "\n  .zero "
-:s_g_end
-  .str "\n  .align4\n"
+:s_g_bss
+  .str "\n  .bss "

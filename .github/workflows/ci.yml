@@ -14,7 +14,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Run full 4-stage bootstrap and 3-stage fixed-point check
-        run: python3 bootstrap.py
-      - name: Verify disassembler on 144-byte hex0 seed
+      - name: Run full 4-stage bootstrap on Python VM (vm.py)
+        run: |
+          python3 bootstrap.py
+          sha256sum build/c1_stage3.bin > build/py_vm.sha256
+      - name: Compile native C VM (vm.c) and cross-verify identical SHA-256
+        run: |
+          cc -O2 -Wall -Wextra vm.c -o build/vm
+          python3 bootstrap.py --vm ./build/vm
+          sha256sum -c build/py_vm.sha256
+      - name: Audit 124-byte hex0 seed disassembly
         run: python3 tools/disasm.py stage0/hex0.bin

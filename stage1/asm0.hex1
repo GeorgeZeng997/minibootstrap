@@ -144,7 +144,7 @@
   03 20 ^s_str
   04 22 _s_str
   0F E0 @streq
-  0C 10 @err_tok
+  0C 10 @dir_bss
   0F E0 @skip_ws
   0A 19 0000         # expect '"'
   02 20 0022
@@ -185,6 +185,17 @@
 :ds_done
   02 10 0000         # trailing NUL
   0F E0 @emit1
+  0F 00 @main_loop
+
+# .bss <n>: advance PC by n without emitting bytes (RAM is zero-init by VM)
+:dir_bss
+  02 1D 0000
+  03 20 ^s_bss
+  04 22 _s_bss
+  0F E0 @streq
+  0C 10 @err_tok
+  0F E0 @parse_int
+  01 AA 0100         # add r10, r10, r1
   0F 00 @main_loop
 
 # --- Instruction mnemonic dispatch ---
@@ -744,6 +755,8 @@
   2E 61 6C 69 67 6E 34 00        # ".align4"
 :s_str
   2E 73 74 72 00                 # ".str"
+:s_bss
+  2E 62 73 73 00                 # ".bss"
 
 # Mnemonic table: 12 bytes per entry
 #   [name: 8 bytes NUL-padded][fmt: 1][op: 1][aux1: 1][aux2: 1]
