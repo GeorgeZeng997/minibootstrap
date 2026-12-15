@@ -14,14 +14,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Run full 4-stage bootstrap on Python VM (vm.py)
+      - name: Compile native C VM (vm.c) and run full 4-stage bootstrap + Stage 4 (asm1 & boot2rv32)
         run: |
-          python3 bootstrap.py
-          sha256sum build/c1_stage3.bin > build/py_vm.sha256
-      - name: Compile native C VM (vm.c) and cross-verify identical SHA-256
-        run: |
+          mkdir -p build
           cc -O2 -Wall -Wextra vm.c -o build/vm
           python3 bootstrap.py --vm ./build/vm
-          sha256sum -c build/py_vm.sha256
+          sha256sum build/c1_stage3.bin > build/c_vm.sha256
+      - name: Cross-verify identical SHA-256 on Python VM (vm.py)
+        run: |
+          python3 bootstrap.py
+          sha256sum -c build/c_vm.sha256
+      - name: Run Ken Thompson Trusting Trust backdoor + DDC detection demo
+        run: python3 experiments/thompson_ddc.py --vm ./build/vm
+      - name: Execute generated Linux RV32IM ELF32 binaries natively on qemu-riscv32
+        run: |
+          sudo apt-get update && sudo apt-get install -y qemu-user
+          chmod +x build/*.rv32.elf
+          qemu-riscv32 ./build/features_test.rv32.elf
+          test "$(qemu-riscv32 ./build/primes.rv32.elf || true)" = "Primes up to 50: 2 3 5 7 11 13 17 19 23 29 31 37 41 43 47"
+          test "$(qemu-riscv32 ./build/quicksort.rv32.elf || true)" = "1 3 7 8 12 19 31 42 55 99"
+          test "$(qemu-riscv32 ./build/fib.rv32.elf || true)" = "144"
+          test "$(qemu-riscv32 ./build/struct_switch.rv32.elf || true)" = "OK"
       - name: Audit 124-byte hex0 seed disassembly
         run: python3 tools/disasm.py stage0/hex0.bin

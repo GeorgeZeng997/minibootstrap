@@ -19,13 +19,35 @@
 
 /* ======================== GLOBAL BUFFERS & STATE ======================== */
 
-char src[65536];
+char src[81920];
 int src_pos;
 int cur_line;
 
 char fbuf[65536];
 int fbuf_len;
 int out_mode; /* 0 = direct stdout, 1 = buffer into fbuf */
+
+/* Peephole optimizer line index */
+int pl_off[4096];
+int pl_len[4096];
+
+/* Struct definitions & fields */
+char st_names[1024];  /* 32 * 32 */
+int st_size[32];
+int st_fstart[32];
+int st_fcount[32];
+int st_cnt;
+
+char sf_names[4096];  /* 128 * 32 */
+int sf_ty[128];
+int sf_off[128];
+int sf_cnt;
+
+/* Switch case dispatch tables */
+int sw_vals[256];
+int sw_lbls[256];
+int sw_cnt;
+int sw_cur_def;
 
 char strpool[12288];
 int strpool_len;
@@ -254,6 +276,165 @@ void add_local(char *name, int ty, int off) {
     lsym_cnt = lsym_cnt + 1;
 }
 
+int find_struct(char *name) {
+    int c0 = name[0];
+    int i = 0;
+    while (i < st_cnt) {
+        if (st_names[i * 32] == c0 && streq(st_names + i * 32, name)) return i;
+        i = i + 1;
+    }
+    return -1;
+}
+
+int find_field(int sid, char *fname) {
+    int c0 = fname[0];
+    int start = st_fstart[sid];
+    int end = start + st_fcount[sid];
+    int i = start;
+    while (i < end) {
+        if (sf_names[i * 32] == c0 && streq(sf_names + i * 32, fname)) return i;
+        i = i + 1;
+    }
+    return -1;
+}
+
+/* ======================== PEEPHOLE OPTIMIZER ======================== */
+
+int line_eq(int idx, char *s) {
+    int off = pl_off[idx];
+    int len = pl_len[idx];
+    int i = 0;
+    while (i < len) {
+        if (s[i] == 0) return 0;
+        if (fbuf[off + i] != s[i]) return 0;
+        i = i + 1;
+    }
+    return s[i] == 0;
+}
+
+int line_pfx(int idx, char *p) {
+    int off = pl_off[idx];
+    int len = pl_len[idx];
+    int i = 0;
+    while (p[i] != 0) {
+        if (i >= len || fbuf[off + i] != p[i]) return 0;
+        i = i + 1;
+    }
+    return 1;
+}
+
+void put_line(int idx) {
+    int off = pl_off[idx];
+    int end = off + pl_len[idx];
+    int k = off;
+    while (k < end) {
+        putc(fbuf[k]);
+        k = k + 1;
+    }
+    putc('\n');
+}
+
+void put_line_tail(int idx, int skip) {
+    int off = pl_off[idx] + skip;
+    int end = pl_off[idx] + pl_len[idx];
+    int k = off;
+    while (k < end) {
+        putc(fbuf[k]);
+        k = k + 1;
+    }
+    putc('\n');
+}
+
+int is_same_lbl_jmp_def(int i_jmp, int i_def) {
+    /* Line i_jmp: "  jmp <X>" (skip 6), Line i_def: ":<X>" (skip 1) */
+    int l1 = pl_len[i_jmp] - 6;
+    int l2 = pl_len[i_def] - 1;
+    int o1 = pl_off[i_jmp] + 6;
+    int o2 = pl_off[i_def] + 1;
+    int k = 0;
+    if (l1 != l2 || l1 <= 0) return 0;
+    while (k < l1) {
+        if (fbuf[o1 + k] != fbuf[o2 + k]) return 0;
+        k = k + 1;
+    }
+    return 1;
+}
+
+void flush_peephole_fbuf() {
+    int n = 0;
+    int pos = 0;
+    int start = 0;
+    int i = 0;
+
+    /* Index lines in fbuf */
+    while (pos < fbuf_len) {
+        start = pos;
+        while (pos < fbuf_len && fbuf[pos] != '\n') {
+            pos = pos + 1;
+        }
+        pl_off[n] = start;
+        pl_len[n] = pos - start;
+        n = n + 1;
+        if (pos < fbuf_len) pos = pos + 1;
+    }
+
+    i = 0;
+    while (i < n) {
+        /* Pattern 1: Push-Load-Pop elimination (5 insns -> 2 insns) */
+        if (i + 4 < n &&
+            line_eq(i, "  addi r15, r15, -4") &&
+            line_eq(i + 1, "  stw r1, r15, 0") &&
+            (line_pfx(i + 2, "  ldi r1, ") || line_pfx(i + 2, "  ldw r1, r13, ") || line_pfx(i + 2, "  la r1, ")) &&
+            line_eq(i + 3, "  ldw r2, r15, 0") &&
+            line_eq(i + 4, "  addi r15, r15, 4")) {
+            out_str("  mov r2, r1\n");
+            put_line(i + 2);
+            i = i + 5;
+        }
+        /* Pattern 2: Dead jump to immediately following label */
+        else if (i + 1 < n && line_pfx(i, "  jmp ") && line_pfx(i + 1, ":") && is_same_lbl_jmp_def(i, i + 1)) {
+            i = i + 1;
+        }
+        /* Pattern 3: Compare + Branch fusion (2 insns -> 1 insn) */
+        else if (i + 1 < n && line_pfx(i + 1, "  beq r1, r0, ") && line_eq(i, "  eq r1, r1, r0")) {
+            out_str("  bne r1, r0, ");
+            put_line_tail(i + 1, 14);
+            i = i + 2;
+        } else if (i + 1 < n && line_pfx(i + 1, "  beq r1, r0, ") && line_eq(i, "  ne r1, r1, r0")) {
+            out_str("  beq r1, r0, ");
+            put_line_tail(i + 1, 14);
+            i = i + 2;
+        } else if (i + 1 < n && line_pfx(i + 1, "  beq r1, r0, ") && line_eq(i, "  eq r1, r1, r2")) {
+            out_str("  bne r1, r2, ");
+            put_line_tail(i + 1, 14);
+            i = i + 2;
+        } else if (i + 1 < n && line_pfx(i + 1, "  beq r1, r0, ") && line_eq(i, "  ne r1, r1, r2")) {
+            out_str("  beq r1, r2, ");
+            put_line_tail(i + 1, 14);
+            i = i + 2;
+        } else if (i + 1 < n && line_pfx(i + 1, "  beq r1, r0, ") && line_eq(i, "  eq r1, r2, r1")) {
+            out_str("  bne r2, r1, ");
+            put_line_tail(i + 1, 14);
+            i = i + 2;
+        } else if (i + 1 < n && line_pfx(i + 1, "  beq r1, r0, ") && line_eq(i, "  ne r1, r2, r1")) {
+            out_str("  beq r2, r1, ");
+            put_line_tail(i + 1, 14);
+            i = i + 2;
+        } else if (i + 1 < n && line_pfx(i + 1, "  bne r1, r0, ") && line_eq(i, "  lt r1, r2, r1")) {
+            out_str("  blt r2, r1, ");
+            put_line_tail(i + 1, 14);
+            i = i + 2;
+        } else if (i + 1 < n && line_pfx(i + 1, "  bne r1, r0, ") && line_eq(i, "  lt r1, r1, r2")) {
+            out_str("  blt r1, r2, ");
+            put_line_tail(i + 1, 14);
+            i = i + 2;
+        } else {
+            put_line(i);
+            i = i + 1;
+        }
+    }
+}
+
 /* ======================== LEXER & PREPROCESSOR ======================== */
 
 int is_ident_start(int c) {
@@ -476,6 +657,12 @@ void next_tok() {
                 if (streq(tokstr, "for")) { tok = 17; return; }
                 if (streq(tokstr, "break")) { tok = 18; return; }
                 if (streq(tokstr, "continue")) { tok = 19; return; }
+                if (streq(tokstr, "enum")) { tok = 140; return; }
+                if (streq(tokstr, "switch")) { tok = 141; return; }
+                if (streq(tokstr, "case")) { tok = 142; return; }
+                if (streq(tokstr, "default")) { tok = 143; return; }
+                if (streq(tokstr, "struct")) { tok = 144; return; }
+                if (streq(tokstr, "sizeof")) { tok = 146; return; }
                 idx = find_define(tokstr);
                 if (idx >= 0) {
                     tok = 2;
@@ -499,6 +686,7 @@ void next_tok() {
             if (c == '>' && c2 == '>') { src_pos = src_pos + 1; tok = 27; return; }
             if (c == '+' && c2 == '+') { src_pos = src_pos + 1; tok = 28; return; }
             if (c == '-' && c2 == '-') { src_pos = src_pos + 1; tok = 29; return; }
+            if (c == '-' && c2 == '>') { src_pos = src_pos + 1; tok = 145; return; }
             if (c == '+' && c2 == '=') { src_pos = src_pos + 1; tok = 130; return; }
             if (c == '-' && c2 == '=') { src_pos = src_pos + 1; tok = 131; return; }
             if (c == '*' && c2 == '=') { src_pos = src_pos + 1; tok = 132; return; }
@@ -520,10 +708,21 @@ void expect(int t) {
 
 /* ======================== TYPE PARSER ======================== */
 
-/* Returns: 0=int/void, 1=char*, 2=int*, 11=char */
+/* Returns: 0=int/void, 1=char*, 2=int*, 11=char, 100+sid=struct S, 200+sid=struct S* */
 int parse_type() {
     int base = tok;
+    int sid = 0;
     next_tok();
+    if (base == 144) { /* struct Name [*] */
+        sid = find_struct(tokstr);
+        if (sid < 0) die("unknown struct");
+        expect(1);
+        if (tok == '*') {
+            next_tok();
+            return 200 + sid;
+        }
+        return 100 + sid;
+    }
     if (tok == '*') {
         next_tok();
         if (base == 11) return 1;
@@ -531,6 +730,69 @@ int parse_type() {
     }
     if (base == 11) return 11;
     return 0;
+}
+
+void parse_enum_def() {
+    int val = 0;
+    int neg = 0;
+    int nslot = 0;
+    char *ename = 0;
+    expect(140);
+    if (tok == 1) next_tok(); /* optional enum tag */
+    expect('{');
+    while (tok != 0 && tok != '}') {
+        nslot = nstk_top;
+        nstk_top = nstk_top + 32;
+        ename = nstk + nslot;
+        strcpy_to(ename, tokstr);
+        expect(1);
+        if (tok == '=') {
+            next_tok();
+            neg = 0;
+            if (tok == '-') {
+                neg = 1;
+                next_tok();
+            }
+            val = tok_val;
+            expect(2);
+            if (neg) val = -val;
+        }
+        add_define(ename, val);
+        val = val + 1;
+        nstk_top = nstk_top - 32;
+        if (tok == ',') next_tok();
+    }
+    expect('}');
+    expect(';');
+}
+
+void parse_struct_def(char *sname) {
+    int sid = st_cnt;
+    int off = 0;
+    int fty = 0;
+    st_cnt = st_cnt + 1;
+    strcpy_to(st_names + sid * 32, sname);
+    st_fstart[sid] = sf_cnt;
+    st_fcount[sid] = 0;
+    expect('{');
+    while (tok != 0 && tok != '}') {
+        fty = parse_type();
+        if (fty != 11) {
+            off = ((off + 3) >> 2) << 2;
+        }
+        strcpy_to(sf_names + sf_cnt * 32, tokstr);
+        sf_ty[sf_cnt] = fty;
+        sf_off[sf_cnt] = off;
+        sf_cnt = sf_cnt + 1;
+        st_fcount[sid] = st_fcount[sid] + 1;
+        expect(1);
+        expect(';');
+        if (fty == 11) off = off + 1;
+        else off = off + 4;
+    }
+    expect('}');
+    expect(';');
+    st_size[sid] = ((off + 3) >> 2) << 2;
 }
 
 /* ======================== CODEGEN HELPERS ======================== */
@@ -549,10 +811,17 @@ void emit_compound_alu(int op) {
 
 void emit_var_load(int is_loc, int ty, int off, char *name) {
     if (is_loc) {
-        out_str("  ldw r1, r13, ");
-        out_int(off);
-        out_ch('\n');
-    } else if (ty >= 3) {
+        if (ty == 5 || ty == 6 || (ty >= 100 && ty < 200) || ty >= 300) {
+            /* Local array or local struct value -> address on stack */
+            out_str("  addi r1, r13, ");
+            out_int(off);
+            out_ch('\n');
+        } else {
+            out_str("  ldw r1, r13, ");
+            out_int(off);
+            out_ch('\n');
+        }
+    } else if (ty == 3 || ty == 4 || (ty >= 100 && ty < 200) || ty >= 300) {
         out_str("  la r1, g_");
         out_str(name);
         out_ch('\n');
@@ -561,6 +830,65 @@ void emit_var_load(int is_loc, int ty, int off, char *name) {
         out_str(name);
         out_str("\n  ldw r1, r2, 0\n");
     }
+}
+
+void emit_mem_access(int is_byte) {
+    /* r1 holds element/field address; handles =, op=, ++/--, or load */
+    int op = 0;
+    int delta = 0;
+    if (tok == '=') {
+        next_tok();
+        emit_push();
+        parse_expr();
+        emit_pop_r2();
+        if (is_byte) out_str("  stb r1, r2, 0\n");
+        else out_str("  stw r1, r2, 0\n");
+    } else if (tok >= 130 && tok <= 137) {
+        op = tok;
+        next_tok();
+        emit_push();
+        if (is_byte) out_str("  ldb r1, r1, 0\n");
+        else out_str("  ldw r1, r1, 0\n");
+        emit_push();
+        parse_expr();
+        emit_pop_r2();
+        emit_compound_alu(op);
+        emit_pop_r2();
+        if (is_byte) out_str("  stb r1, r2, 0\n");
+        else out_str("  stw r1, r2, 0\n");
+    } else if (tok == 28 || tok == 29) {
+        delta = 1;
+        if (tok == 29) delta = -1;
+        next_tok();
+        out_str("  mov r2, r1\n");
+        if (is_byte) out_str("  ldb r1, r2, 0\n");
+        else out_str("  ldw r1, r2, 0\n");
+        out_str("  addi r3, r1, ");
+        out_int(delta);
+        out_ch('\n');
+        if (is_byte) out_str("  stb r3, r2, 0\n");
+        else out_str("  stw r3, r2, 0\n");
+    } else {
+        if (is_byte) out_str("  ldb r1, r1, 0\n");
+        else out_str("  ldw r1, r1, 0\n");
+    }
+}
+
+void emit_field_access(int sid) {
+    /* r1 holds struct base address; consumes field name and emits access */
+    int fi = find_field(sid, tokstr);
+    int foff = 0;
+    int fbyte = 0;
+    if (fi < 0) die("unknown struct field");
+    expect(1);
+    foff = sf_off[fi];
+    if (sf_ty[fi] == 11) fbyte = 1;
+    if (foff != 0) {
+        out_str("  addi r1, r1, ");
+        out_int(foff);
+        out_ch('\n');
+    }
+    emit_mem_access(fbyte);
 }
 
 void emit_var_store(int is_loc, int off, char *name) {
@@ -606,6 +934,17 @@ void parse_primary() {
         next_tok();
         parse_expr();
         expect(')');
+        return;
+    }
+    if (tok == 146) { /* sizeof(type) */
+        int sty = 0;
+        next_tok();
+        expect('(');
+        sty = parse_type();
+        expect(')');
+        if (sty == 11) emit_const(1);
+        else if (sty >= 100 && sty < 200) emit_const(st_size[sty - 100]);
+        else emit_const(4);
         return;
     }
     if (tok != 1) {
@@ -661,14 +1000,44 @@ void parse_primary() {
         off = 0;
     }
 
-    /* Indexed access: name[idx] (load, =, op=, ++, --) */
+    /* Indexed access: name[idx] (load, =, op=, ++, --, or .field for struct arrays) */
     if (tok == '[') {
         next_tok();
         emit_var_load(is_loc, ty, off, name);
         emit_push();
         parse_expr();
         expect(']');
-        if (ty == 1 || ty == 3) {
+        if (ty >= 200 && ty < 300) {
+            /* struct S *p; p[i].field */
+            int sid = ty - 200;
+            out_str("  ldi r2, ");
+            out_int(st_size[sid]);
+            out_str("\n  mul r1, r1, r2\n");
+            emit_pop_r2();
+            out_str("  add r1, r2, r1\n");
+            if (tok == '.') {
+                next_tok();
+                emit_field_access(sid);
+            }
+            nstk_top = nstk_top - 32;
+            return;
+        }
+        if (ty >= 300) {
+            /* struct S arr[N]; arr[i].field */
+            int sid = ty - 300;
+            out_str("  ldi r2, ");
+            out_int(st_size[sid]);
+            out_str("\n  mul r1, r1, r2\n");
+            emit_pop_r2();
+            out_str("  add r1, r2, r1\n");
+            if (tok == '.') {
+                next_tok();
+                emit_field_access(sid);
+            }
+            nstk_top = nstk_top - 32;
+            return;
+        }
+        if (ty == 1 || ty == 3 || ty == 5) {
             is_byte = 1;
         } else {
             is_byte = 0;
@@ -676,44 +1045,23 @@ void parse_primary() {
         }
         emit_pop_r2();
         out_str("  add r1, r2, r1\n");
+        emit_mem_access(is_byte);
+        nstk_top = nstk_top - 32;
+        return;
+    }
 
-        if (tok == '=') {
-            next_tok();
-            emit_push();
-            parse_expr();
-            emit_pop_r2();
-            if (is_byte) out_str("  stb r1, r2, 0\n");
-            else out_str("  stw r1, r2, 0\n");
-        } else if (tok >= 130 && tok <= 137) {
-            op = tok;
-            next_tok();
-            emit_push(); /* save elem addr */
-            if (is_byte) out_str("  ldb r1, r1, 0\n");
-            else out_str("  ldw r1, r1, 0\n");
-            emit_push(); /* save old val */
-            parse_expr();
-            emit_pop_r2(); /* r2 = old val */
-            emit_compound_alu(op);
-            emit_pop_r2(); /* r2 = elem addr */
-            if (is_byte) out_str("  stb r1, r2, 0\n");
-            else out_str("  stw r1, r2, 0\n");
-        } else if (tok == 28 || tok == 29) {
-            /* Postfix name[idx]++ / name[idx]-- */
-            delta = 1;
-            if (tok == 29) delta = -1;
-            next_tok();
-            out_str("  mov r2, r1\n");
-            if (is_byte) out_str("  ldb r1, r2, 0\n");
-            else out_str("  ldw r1, r2, 0\n");
-            out_str("  addi r3, r1, ");
-            out_int(delta);
-            out_ch('\n');
-            if (is_byte) out_str("  stb r3, r2, 0\n");
-            else out_str("  stw r3, r2, 0\n");
-        } else {
-            if (is_byte) out_str("  ldb r1, r1, 0\n");
-            else out_str("  ldw r1, r1, 0\n");
-        }
+    /* Struct member access: v.field or p->field */
+    if (tok == '.' && ty >= 100 && ty < 200) {
+        next_tok();
+        emit_var_load(is_loc, ty, off, name);
+        emit_field_access(ty - 100);
+        nstk_top = nstk_top - 32;
+        return;
+    }
+    if (tok == 145 && ty >= 200 && ty < 300) { /* '->' */
+        next_tok();
+        emit_var_load(is_loc, ty, off, name);
+        emit_field_access(ty - 200);
         nstk_top = nstk_top - 32;
         return;
     }
@@ -1163,11 +1511,52 @@ void parse_expr() {
 void parse_local_decl() {
     int ty = parse_type();
     int off = 0;
+    int arr_len = 0;
+    int bytes = 0;
+    int nslot = nstk_top;
+    char *vname = 0;
+    nstk_top = nstk_top + 32;
+    vname = nstk + nslot;
+    strcpy_to(vname, tokstr);
+    expect(1);
+
+    /* Local array: int a[N], char s[N], struct S a[N] */
+    if (tok == '[') {
+        next_tok();
+        arr_len = tok_val;
+        expect(2);
+        expect(']');
+        if (ty == 11) {
+            bytes = ((arr_len + 3) >> 2) << 2;
+            ty = 5; /* local char[] */
+        } else if (ty >= 100 && ty < 200) {
+            bytes = arr_len * st_size[ty - 100];
+            ty = 300 + (ty - 100); /* local struct S[] */
+        } else {
+            bytes = arr_len * 4;
+            ty = 6; /* local int[] */
+        }
+        lslot = lslot + (bytes >> 2);
+        off = -4 * lslot;
+        add_local(vname, ty, off);
+        nstk_top = nstk_top - 32;
+        return;
+    }
+
+    /* Local struct value: struct S v; */
+    if (ty >= 100 && ty < 200) {
+        bytes = st_size[ty - 100];
+        lslot = lslot + (bytes >> 2);
+        off = -4 * lslot;
+        add_local(vname, ty, off);
+        nstk_top = nstk_top - 32;
+        return;
+    }
+
     if (ty == 11) ty = 0;
     lslot = lslot + 1;
     off = -4 * lslot;
-    add_local(tokstr, ty, off);
-    expect(1);
+    add_local(vname, ty, off);
     if (tok == '=') {
         next_tok();
         parse_expr();
@@ -1175,6 +1564,7 @@ void parse_local_decl() {
         out_int(off);
         out_ch('\n');
     }
+    nstk_top = nstk_top - 32;
 }
 
 void parse_block() {
@@ -1196,9 +1586,112 @@ void parse_stmt() {
         return;
     }
 
-    if (tok == 10 || tok == 11) {
+    if (tok == 10 || tok == 11 || tok == 144) {
         parse_local_decl();
         expect(';');
+        return;
+    }
+
+    if (tok == 140) { /* local enum */
+        parse_enum_def();
+        return;
+    }
+
+    if (tok == 141) { /* switch (expr) { case C: ... default: ... } */
+        int sw_off = 0;
+        int l_disp = 0;
+        int l_end = 0;
+        int c_start = sw_cnt;
+        int prev_def = sw_cur_def;
+        int i = 0;
+        next_tok();
+        expect('(');
+        parse_expr();
+        expect(')');
+        lslot = lslot + 1;
+        sw_off = -4 * lslot;
+        out_str("  stw r1, r13, ");
+        out_int(sw_off);
+        out_ch('\n');
+
+        l_disp = new_lbl();
+        l_end = new_lbl();
+        out_str("  jmp ");
+        emit_lbl_ref(l_disp);
+        out_ch('\n');
+
+        sw_cur_def = -1;
+        brk_stk[loop_depth] = l_end;
+        if (loop_depth > 0) cont_stk[loop_depth] = cont_stk[loop_depth - 1];
+        else cont_stk[loop_depth] = -1;
+        loop_depth = loop_depth + 1;
+
+        expect('{');
+        while (tok != 0 && tok != '}') {
+            if (tok == 142) { /* case [-]NUM: */
+                int cval = 0;
+                int cneg = 0;
+                int clbl = new_lbl();
+                next_tok();
+                if (tok == '-') {
+                    cneg = 1;
+                    next_tok();
+                }
+                cval = tok_val;
+                expect(2);
+                if (cneg) cval = -cval;
+                expect(':');
+                sw_vals[sw_cnt] = cval;
+                sw_lbls[sw_cnt] = clbl;
+                sw_cnt = sw_cnt + 1;
+                emit_lbl_def(clbl);
+            } else if (tok == 143) { /* default: */
+                int dlbl = new_lbl();
+                next_tok();
+                expect(':');
+                sw_cur_def = dlbl;
+                emit_lbl_def(dlbl);
+            } else {
+                parse_stmt();
+            }
+        }
+        expect('}');
+
+        out_str("  jmp ");
+        emit_lbl_ref(l_end);
+        out_ch('\n');
+
+        /* Emit dispatch table */
+        emit_lbl_def(l_disp);
+        out_str("  ldw r1, r13, ");
+        out_int(sw_off);
+        out_ch('\n');
+        i = c_start;
+        while (i < sw_cnt) {
+            if (sw_vals[i] >= -32768 && sw_vals[i] <= 32767) {
+                out_str("  ldi r2, ");
+                out_int(sw_vals[i]);
+                out_ch('\n');
+            } else {
+                out_str("  li32 r2, ");
+                out_int(sw_vals[i]);
+                out_ch('\n');
+            }
+            out_str("  beq r1, r2, ");
+            emit_lbl_ref(sw_lbls[i]);
+            out_ch('\n');
+            i = i + 1;
+        }
+        if (sw_cur_def >= 0) {
+            out_str("  jmp ");
+            emit_lbl_ref(sw_cur_def);
+            out_ch('\n');
+        }
+        emit_lbl_def(l_end);
+
+        sw_cnt = c_start;
+        sw_cur_def = prev_def;
+        loop_depth = loop_depth - 1;
         return;
     }
 
@@ -1347,8 +1840,8 @@ void parse_stmt() {
 /* ======================== TOP-LEVEL PARSER ======================== */
 
 void parse_top() {
-    int ty = parse_type();
-    int nslot = nstk_top;
+    int ty = 0;
+    int nslot = 0;
     char *name = 0;
     int pcnt = 0;
     int pty = 0;
@@ -1358,6 +1851,39 @@ void parse_top() {
     int init_val = 0;
     int neg = 0;
 
+    if (tok == 140) { /* top-level enum */
+        parse_enum_def();
+        return;
+    }
+
+    if (tok == 144) { /* struct Name { ... }; OR struct Name var... */
+        int sslot = nstk_top;
+        char *sname = 0;
+        next_tok();
+        nstk_top = nstk_top + 32;
+        sname = nstk + sslot;
+        strcpy_to(sname, tokstr);
+        expect(1);
+        if (tok == '{') {
+            parse_struct_def(sname);
+            nstk_top = nstk_top - 32;
+            return;
+        }
+        /* Otherwise it is a global variable or function returning struct S / struct S* */
+        int sid = find_struct(sname);
+        if (sid < 0) die("unknown struct");
+        nstk_top = nstk_top - 32;
+        if (tok == '*') {
+            next_tok();
+            ty = 200 + sid;
+        } else {
+            ty = 100 + sid;
+        }
+    } else {
+        ty = parse_type();
+    }
+
+    nslot = nstk_top;
     nstk_top = nstk_top + 32;
     name = nstk + nslot;
     strcpy_to(name, tokstr);
@@ -1402,10 +1928,11 @@ void parse_top() {
 
         cur_epilogue = new_lbl();
 
-        /* Buffer function body into fbuf so we know exact local frame size! */
+        /* Buffer function body + epilogue label into fbuf so peephole can drop dead tail jmp! */
         fbuf_len = 0;
         out_mode = 1;
         parse_block();
+        emit_lbl_def(cur_epilogue);
         out_mode = 0;
 
         /* Emit function label & optimized exact-frame prologue */
@@ -1418,15 +1945,10 @@ void parse_top() {
             out_ch('\n');
         }
 
-        /* Flush buffered body */
-        i = 0;
-        while (i < fbuf_len) {
-            putc(fbuf[i]);
-            i = i + 1;
-        }
+        /* Run peephole optimizer and flush body */
+        flush_peephole_fbuf();
 
-        /* Emit epilogue */
-        emit_lbl_def(cur_epilogue);
+        /* Emit epilogue return sequence */
         out_str("  mov r15, r13\n  ldw r13, r15, 0\n  ldw r14, r15, 4\n  addi r15, r15, 8\n  ret\n");
 
         nstk_top = nstk_top - 32;
@@ -1442,9 +1964,19 @@ void parse_top() {
         expect(';');
         if (ty == 11) {
             add_global(name, 3, arr_len, 0, 0);
+        } else if (ty >= 100 && ty < 200) {
+            add_global(name, 300 + (ty - 100), arr_len * st_size[ty - 100], 0, 0);
         } else {
             add_global(name, 4, arr_len * 4, 0, 0);
         }
+        nstk_top = nstk_top - 32;
+        return;
+    }
+
+    /* Global struct value */
+    if (ty >= 100 && ty < 200) {
+        add_global(name, ty, st_size[ty - 100], 0, 0);
+        expect(';');
         nstk_top = nstk_top - 32;
         return;
     }

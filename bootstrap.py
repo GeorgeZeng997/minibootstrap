@@ -11,7 +11,9 @@ Runs the complete, zero-shortcut bootstrap chain inside BootCPU-32 (vm.py or nat
   Stage 3.2 : c1_s1.bin < stage3/c1.c        -> build/c1_stage2.asm -> build/c1_stage2.bin
   Stage 3.3 : c1_s2.bin < stage3/c1.c        -> build/c1_stage3.asm -> build/c1_stage3.bin
   Verify    : SHA256(c1_stage2) == SHA256(c1_stage3)  [3-Stage Fixed Point]
-  Test      : Compile & run examples/*.c with the bootstrapped c1_stage3 compiler
+  Stage 4a  : c1_s3.bin < stage4/asm1.c      -> build/asm1.bin (bit-identical to asm0!)
+  Stage 4b  : c1_s3.bin < stage4/boot2rv32.c -> build/boot2rv32.bin -> Linux RV32IM ELF32s
+  Test      : Compile & run examples/*.c on BOTH BootCPU-32 AND Linux RV32IM ELF32!
 
 Usage:
   python bootstrap.py                  # run using built-in vm.py
@@ -26,6 +28,7 @@ import sys
 import time
 
 from vm import run_vm
+from tools.rv32_check import run_rv32_elf
 
 ROOT = pathlib.Path(__file__).resolve().parent
 BUILD = ROOT / "build"
@@ -73,7 +76,7 @@ def main():
 
     vm_label = f"native C VM ({vm_bin})" if vm_bin else "Python VM (vm.py)"
     print("=" * 86)
-    print(f"  minibootstrap — 124-Byte Auditable Seed to Self-Hosting C [{vm_label}]")
+    print(f"  minibootstrap — 124-Byte Auditable Seed to Self-Hosting C + RV32IM [{vm_label}]")
     print("=" * 86)
     print(f"  {'Stage':<28} | {'Size':>9} | {'SHA-256 (prefix)':<16} | {'VM Steps':>16} | {'Time':>6}")
     print("-" * 86)
@@ -113,47 +116,72 @@ def main():
     c1_s3_path = BUILD / "c1_stage3.bin"
     c1_s3_bin = run_stage("3.3b asm0 -> c1_stage3.bin", vm_bin, asm0_path, asm0_bin, c1_s3_asm, c1_s3_path)
 
+    # Stage 4a: Self-hosted C assembler asm1.c (compiled by c1_stage3, cross-verified against asm0!)
+    asm1_asm = run_stage("4.1a c1_s3 -> asm1.asm", vm_bin, c1_s3_path, c1_s3_bin, (ROOT / "stage4" / "asm1.c").read_bytes(), BUILD / "asm1.asm")
+    asm1_path = BUILD / "asm1.bin"
+    asm1_bin = run_stage("4.1b asm0 -> asm1.bin", vm_bin, asm0_path, asm0_bin, asm1_asm, asm1_path)
+    c1_via_asm1 = run_stage("4.1c asm1 -> c1_stage3.bin", vm_bin, asm1_path, asm1_bin, c1_s3_asm, BUILD / "c1_stage3_asm1.bin")
+
+    # Stage 4b: BootCPU-32 -> Linux RISC-V RV32IM ELF32 compiler (compiled by c1_stage3 + asm1!)
+    rv_asm = run_stage("4.2a c1_s3 -> boot2rv32.asm", vm_bin, c1_s3_path, c1_s3_bin, (ROOT / "stage4" / "boot2rv32.c").read_bytes(), BUILD / "boot2rv32.asm")
+    rv_path = BUILD / "boot2rv32.bin"
+    rv_bin = run_stage("4.2b asm1 -> boot2rv32.bin", vm_bin, asm1_path, asm1_bin, rv_asm, rv_path)
+
     print("-" * 86)
 
-    # 3-Stage Fixed Point Verification
+    # Fixed Point & Cross-Assembler Verification
     assert c1_s1_bin != c1_s2_bin, "Expected c1_stage2 to differ from c1_stage1 (codegen upgrade)"
     assert c1_s2_asm == c1_s3_asm, "3-stage verification FAILED: stage2.asm != stage3.asm"
     assert c1_s2_bin == c1_s3_bin, "3-stage verification FAILED: stage2.bin != stage3.bin"
+    assert c1_via_asm1 == c1_s3_bin, "Stage 4 asm1 cross-check FAILED: asm1 != asm0"
 
     saved_bytes = len(c1_s1_bin) - len(c1_s2_bin)
     pct = saved_bytes * 100.0 / len(c1_s1_bin)
     print(f"  [OK] Stage 0 self-reproduction : {sha256_hex(hex0_seed)}")
     print(f"  [OK] Stage 1 -> Stage 2 shrink : {len(c1_s1_bin)} B -> {len(c1_s2_bin)} B (-{saved_bytes} B / -{pct:.1f}%)")
     print(f"  [OK] 3-Stage Fixed Point (2==3): {sha256_hex(c1_s3_bin)}")
+    print(f"  [OK] Stage 4 asm1 == asm0 check: BIT-FOR-BIT IDENTICAL")
 
-    # Compile & run MiniC-1 example suite using bootstrapped c1_stage3
+    # Compile & run MiniC-2 example suite on BOTH BootCPU-32 AND Linux RV32IM ELF32!
     print("\n" + "=" * 86)
-    print("  Testing Bootstrapped c1_stage3 Compiler on MiniC-1 Programs")
+    print("  Testing Bootstrapped c1_stage3 + asm1 + boot2rv32 on MiniC-2 Programs")
     print("=" * 86)
 
     tests = [
         ("examples/features_test.c", 0, b"OK\n"),
+        ("examples/struct_switch.c", 102, b"OK\n"),
         ("examples/fib.c", 144, b"144\n"),
         ("examples/primes.c", 15, b"Primes up to 50: 2 3 5 7 11 13 17 19 23 29 31 37 41 43 47\n"),
         ("examples/quicksort.c", 100, b"1 3 7 8 12 19 31 42 55 99\n"),
     ]
 
     for rel_path, exp_exit, exp_out in tests:
+        stem = pathlib.Path(rel_path).stem
         src_bytes = (ROOT / rel_path).read_bytes()
         code, asm_out, err, _ = exec_program(vm_bin, c1_s3_path, c1_s3_bin, src_bytes)
         assert code == 0 and not err, f"c1 failed on {rel_path}: {code} {err!r}"
-        code, bin_out, err, _ = exec_program(vm_bin, asm0_path, asm0_bin, asm_out)
-        assert code == 0 and not err, f"asm0 failed on {rel_path}: {code} {err!r}"
-        ex_bin = BUILD / (pathlib.Path(rel_path).stem + ".bin")
+        code, bin_out, err, _ = exec_program(vm_bin, asm1_path, asm1_bin, asm_out)
+        assert code == 0 and not err, f"asm1 failed on {rel_path}: {code} {err!r}"
+        ex_bin = BUILD / f"{stem}.bin"
         ex_bin.write_bytes(bin_out)
         code, run_out, err, _ = exec_program(vm_bin, ex_bin, bin_out, b"")
         assert code == exp_exit and run_out == exp_out and not err, (
-            f"{rel_path} mismatch: exit={code} (exp {exp_exit}), out={run_out!r} (exp {exp_out!r}), err={err!r}"
+            f"{rel_path} BootCPU mismatch: exit={code} (exp {exp_exit}), out={run_out!r}"
         )
-        print(f"  [PASS] {rel_path:<26} | bin={len(bin_out):5d} B | exit={code:3d} | out={run_out.decode().strip()}")
+
+        # Translate to native Linux RV32IM ELF32 and verify!
+        code, elf_out, err, _ = exec_program(vm_bin, rv_path, rv_bin, bin_out)
+        assert code == 0 and not err, f"boot2rv32 failed on {rel_path}: {code} {err!r}"
+        elf_path = BUILD / f"{stem}.rv32.elf"
+        elf_path.write_bytes(elf_out)
+        rc_rv, out_rv, err_rv, _ = run_rv32_elf(elf_out)
+        assert rc_rv == exp_exit and out_rv == exp_out and not err_rv, (
+            f"{rel_path} RV32IM mismatch: exit={rc_rv} (exp {exp_exit}), out={out_rv!r}"
+        )
+        print(f"  [PASS] {rel_path:<26} | boot={len(bin_out):4d}B | rv32={len(elf_out):5d}B | exit={code:3d} | out={run_out.decode().strip()}")
 
     print("=" * 86)
-    print(f"  ALL STAGES & TESTS PASSED in {time.perf_counter() - total_t0:.2f}s!")
+    print(f"  ALL STAGES, RV32IM ELFS & TESTS PASSED in {time.perf_counter() - total_t0:.2f}s!")
     print("=" * 86)
 
 
