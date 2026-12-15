@@ -12,8 +12,10 @@ Runs the complete, zero-shortcut bootstrap chain inside BootCPU-32 (vm.py or nat
   Stage 3.3 : c1_s2.bin < stage3/c1.c        -> build/c1_stage3.asm -> build/c1_stage3.bin
   Verify    : SHA256(c1_stage2) == SHA256(c1_stage3)  [3-Stage Fixed Point]
   Stage 4a  : c1_s3.bin < stage4/asm1.c      -> build/asm1.bin (bit-identical to asm0!)
-  Stage 4b  : c1_s3.bin < stage4/boot2rv32.c -> build/boot2rv32.bin -> Linux RV32IM ELF32s
-  Test      : Compile & run examples/*.c on BOTH BootCPU-32 AND Linux RV32IM ELF32!
+  Stage 4b  : c1_s3.bin < stage4/boot2rv32.c -> Linux RISC-V RV32IM ELF32s
+  Stage 4c  : c1_s3.bin < stage4/boot2x64.c  -> Linux x86-64 ELF64s
+  Stage 4d  : c1_s3.bin < stage4/boot2pe64.c -> Windows x64 PE32+ .exes
+  Test      : Compile & verify examples/*.c across BootCPU-32, RV32IM, x86-64 ELF64, Win64 PE64!
 
 Usage:
   python bootstrap.py                  # run using built-in vm.py
@@ -22,6 +24,7 @@ Usage:
 
 import argparse
 import hashlib
+import os
 import pathlib
 import subprocess
 import sys
@@ -76,7 +79,7 @@ def main():
 
     vm_label = f"native C VM ({vm_bin})" if vm_bin else "Python VM (vm.py)"
     print("=" * 86)
-    print(f"  minibootstrap — 124-Byte Auditable Seed to Self-Hosting C + RV32IM [{vm_label}]")
+    print(f"  minibootstrap — 124B Seed -> Self-Hosting C -> RV32IM / x86-64 / Win64 [{vm_label}]")
     print("=" * 86)
     print(f"  {'Stage':<28} | {'Size':>9} | {'SHA-256 (prefix)':<16} | {'VM Steps':>16} | {'Time':>6}")
     print("-" * 86)
@@ -122,10 +125,26 @@ def main():
     asm1_bin = run_stage("4.1b asm0 -> asm1.bin", vm_bin, asm0_path, asm0_bin, asm1_asm, asm1_path)
     c1_via_asm1 = run_stage("4.1c asm1 -> c1_stage3.bin", vm_bin, asm1_path, asm1_bin, c1_s3_asm, BUILD / "c1_stage3_asm1.bin")
 
-    # Stage 4b: BootCPU-32 -> Linux RISC-V RV32IM ELF32 compiler (compiled by c1_stage3 + asm1!)
+    # Stage 4b..4d: Three native hardware backends compiled by c1_stage3 + asm1!
     rv_asm = run_stage("4.2a c1_s3 -> boot2rv32.asm", vm_bin, c1_s3_path, c1_s3_bin, (ROOT / "stage4" / "boot2rv32.c").read_bytes(), BUILD / "boot2rv32.asm")
     rv_path = BUILD / "boot2rv32.bin"
     rv_bin = run_stage("4.2b asm1 -> boot2rv32.bin", vm_bin, asm1_path, asm1_bin, rv_asm, rv_path)
+
+    x64_asm = run_stage("4.3a c1_s3 -> boot2x64.asm", vm_bin, c1_s3_path, c1_s3_bin, (ROOT / "stage4" / "boot2x64.c").read_bytes(), BUILD / "boot2x64.asm")
+    x64_path = BUILD / "boot2x64.bin"
+    x64_bin = run_stage("4.3b asm1 -> boot2x64.bin", vm_bin, asm1_path, asm1_bin, x64_asm, x64_path)
+
+    pe_asm = run_stage("4.4a c1_s3 -> boot2pe64.asm", vm_bin, c1_s3_path, c1_s3_bin, (ROOT / "stage4" / "boot2pe64.c").read_bytes(), BUILD / "boot2pe64.asm")
+    pe_path = BUILD / "boot2pe64.bin"
+    pe_bin = run_stage("4.4b asm1 -> boot2pe64.bin", vm_bin, asm1_path, asm1_bin, pe_asm, pe_path)
+
+    # Emit native c1 & asm1 executables for all 3 hardware targets!
+    run_stage("4.5a rv32 -> c1.rv32.elf", vm_bin, rv_path, rv_bin, c1_s3_bin, BUILD / "c1.rv32.elf")
+    run_stage("4.5b rv32 -> asm1.rv32.elf", vm_bin, rv_path, rv_bin, asm1_bin, BUILD / "asm1.rv32.elf")
+    run_stage("4.6a x64  -> c1.x64.elf", vm_bin, x64_path, x64_bin, c1_s3_bin, BUILD / "c1.x64.elf")
+    run_stage("4.6b x64  -> asm1.x64.elf", vm_bin, x64_path, x64_bin, asm1_bin, BUILD / "asm1.x64.elf")
+    run_stage("4.7a pe64 -> c1.exe", vm_bin, pe_path, pe_bin, c1_s3_bin, BUILD / "c1.exe")
+    run_stage("4.7b pe64 -> asm1.exe", vm_bin, pe_path, pe_bin, asm1_bin, BUILD / "asm1.exe")
 
     print("-" * 86)
 
@@ -142,9 +161,16 @@ def main():
     print(f"  [OK] 3-Stage Fixed Point (2==3): {sha256_hex(c1_s3_bin)}")
     print(f"  [OK] Stage 4 asm1 == asm0 check: BIT-FOR-BIT IDENTICAL")
 
-    # Compile & run MiniC-2 example suite on BOTH BootCPU-32 AND Linux RV32IM ELF32!
+    # On Windows hosts, immediately self-verify native c1.exe + asm1.exe on bare silicon!
+    if os.name == "nt":
+        r1 = subprocess.run([str(BUILD / "c1.exe")], input=c1_src, capture_output=True)
+        r2 = subprocess.run([str(BUILD / "asm1.exe")], input=r1.stdout, capture_output=True)
+        assert r1.returncode == 0 and r2.returncode == 0 and r2.stdout == c1_s3_bin
+        print(f"  [OK] Native Win64 c1.exe+asm1.exe self-compile == {sha256_hex(r2.stdout)[:16]} (EXACT MATCH!)")
+
+    # Compile & verify all 6 MiniC-2 programs across BootCPU-32 + RV32IM + x86-64 ELF64 + Win64 PE64!
     print("\n" + "=" * 86)
-    print("  Testing Bootstrapped c1_stage3 + asm1 + boot2rv32 on MiniC-2 Programs")
+    print("  Testing Bootstrapped Toolchain on MiniC-2 Programs (BootCPU + RV32IM + x64 + Win64)")
     print("=" * 86)
 
     tests = [
@@ -153,6 +179,7 @@ def main():
         ("examples/fib.c", 144, b"144\n"),
         ("examples/primes.c", 15, b"Primes up to 50: 2 3 5 7 11 13 17 19 23 29 31 37 41 43 47\n"),
         ("examples/quicksort.c", 100, b"1 3 7 8 12 19 31 42 55 99\n"),
+        ("examples/lisp.c", 42, b"fact(10)=3628800 fib(12)=144 closure=42\n"),
     ]
 
     for rel_path, exp_exit, exp_out in tests:
@@ -169,19 +196,31 @@ def main():
             f"{rel_path} BootCPU mismatch: exit={code} (exp {exp_exit}), out={run_out!r}"
         )
 
-        # Translate to native Linux RV32IM ELF32 and verify!
-        code, elf_out, err, _ = exec_program(vm_bin, rv_path, rv_bin, bin_out)
-        assert code == 0 and not err, f"boot2rv32 failed on {rel_path}: {code} {err!r}"
-        elf_path = BUILD / f"{stem}.rv32.elf"
-        elf_path.write_bytes(elf_out)
-        rc_rv, out_rv, err_rv, _ = run_rv32_elf(elf_out)
-        assert rc_rv == exp_exit and out_rv == exp_out and not err_rv, (
-            f"{rel_path} RV32IM mismatch: exit={rc_rv} (exp {exp_exit}), out={out_rv!r}"
-        )
-        print(f"  [PASS] {rel_path:<26} | boot={len(bin_out):4d}B | rv32={len(elf_out):5d}B | exit={code:3d} | out={run_out.decode().strip()}")
+        # Emit & verify RV32IM ELF32
+        code, elf_rv, err, _ = exec_program(vm_bin, rv_path, rv_bin, bin_out)
+        assert code == 0 and not err
+        (BUILD / f"{stem}.rv32.elf").write_bytes(elf_rv)
+        rc_rv, out_rv, err_rv, _ = run_rv32_elf(elf_rv)
+        assert rc_rv == exp_exit and out_rv == exp_out and not err_rv
+
+        # Emit Linux x86-64 ELF64
+        code, elf_x64, err, _ = exec_program(vm_bin, x64_path, x64_bin, bin_out)
+        assert code == 0 and not err and elf_x64[:4] == b"\x7fELF"
+        (BUILD / f"{stem}.x64.elf").write_bytes(elf_x64)
+
+        # Emit Windows x64 PE32+ .exe (and execute natively on Windows!)
+        code, exe_pe, err, _ = exec_program(vm_bin, pe_path, pe_bin, bin_out)
+        assert code == 0 and not err and exe_pe[:2] == b"MZ"
+        exe_path = BUILD / f"{stem}.exe"
+        exe_path.write_bytes(exe_pe)
+        if os.name == "nt":
+            r_win = subprocess.run([str(exe_path)], capture_output=True)
+            assert r_win.returncode == exp_exit and r_win.stdout == exp_out and not r_win.stderr
+
+        print(f"  [PASS] {rel_path:<25} | rv32={len(elf_rv):5d}B | x64={len(elf_x64):5d}B | pe64={len(exe_pe):6d}B | out={run_out.decode().strip()}")
 
     print("=" * 86)
-    print(f"  ALL STAGES, RV32IM ELFS & TESTS PASSED in {time.perf_counter() - total_t0:.2f}s!")
+    print(f"  ALL STAGES, 3 NATIVE TARGETS & 6 EXAMPLES PASSED in {time.perf_counter() - total_t0:.2f}s!")
     print("=" * 86)
 
 

@@ -7,26 +7,37 @@ on:
     branches: [main]
 
 jobs:
-  bootstrap:
+  linux-x64-and-riscv:
+    name: Linux x86-64 + RISC-V RV32IM + Thompson/DDC
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Compile native C VM (vm.c) and run full 4-stage bootstrap + Stage 4 (asm1 & boot2rv32)
+      - name: Compile native C VM (vm.c) and run full bootstrap (Stages 0..4)
         run: |
           mkdir -p build
           cc -O2 -Wall -Wextra vm.c -o build/vm
           python3 bootstrap.py --vm ./build/vm
-          sha256sum build/c1_stage3.bin > build/c_vm.sha256
-      - name: Cross-verify identical SHA-256 on Python VM (vm.py)
+          sha256sum build/c1_stage3.bin > build/ref.sha256
+      - name: Cross-verify identical SHA-256 on pure Python VM (vm.py)
         run: |
           python3 bootstrap.py
-          sha256sum -c build/c_vm.sha256
-      - name: Run Ken Thompson Trusting Trust backdoor + DDC detection demo
-        run: python3 experiments/thompson_ddc.py --vm ./build/vm
-      - name: Execute generated Linux RV32IM ELF32 binaries natively on qemu-riscv32
+          sha256sum -c build/ref.sha256
+      - name: Execute native Linux x86-64 ELF64 binaries directly on bare CPU (zero VM!)
+        run: |
+          chmod +x build/*.x64.elf
+          ./build/features_test.x64.elf
+          test "$(./build/primes.x64.elf || true)" = "Primes up to 50: 2 3 5 7 11 13 17 19 23 29 31 37 41 43 47"
+          test "$(./build/quicksort.x64.elf || true)" = "1 3 7 8 12 19 31 42 55 99"
+          test "$(./build/fib.x64.elf || true)" = "144"
+          test "$(./build/struct_switch.x64.elf || true)" = "OK"
+          test "$(./build/lisp.x64.elf || true)" = "fact(10)=3628800 fib(12)=144 closure=42"
+          # Native x86-64 self-hosting compile of stage3/c1.c -> must match ref.sha256!
+          ./build/c1.x64.elf < stage3/c1.c | ./build/asm1.x64.elf > build/c1_native_x64.bin
+          cmp build/c1_native_x64.bin build/c1_stage3.bin
+      - name: Execute native Linux RISC-V RV32IM ELF32 binaries on qemu-riscv32 (including self-compile!)
         run: |
           sudo apt-get update && sudo apt-get install -y qemu-user
           chmod +x build/*.rv32.elf
@@ -35,5 +46,26 @@ jobs:
           test "$(qemu-riscv32 ./build/quicksort.rv32.elf || true)" = "1 3 7 8 12 19 31 42 55 99"
           test "$(qemu-riscv32 ./build/fib.rv32.elf || true)" = "144"
           test "$(qemu-riscv32 ./build/struct_switch.rv32.elf || true)" = "OK"
+          test "$(qemu-riscv32 ./build/lisp.rv32.elf || true)" = "fact(10)=3628800 fib(12)=144 closure=42"
+          # Native RISC-V self-hosting compile of stage3/c1.c -> must match ref.sha256!
+          qemu-riscv32 ./build/c1.rv32.elf < stage3/c1.c | qemu-riscv32 ./build/asm1.rv32.elf > build/c1_native_rv32.bin
+          cmp build/c1_native_rv32.bin build/c1_stage3.bin
+      - name: Run Ken Thompson Trusting Trust backdoor + DDC detection demo
+        run: python3 experiments/thompson_ddc.py --vm ./build/vm
       - name: Audit 124-byte hex0 seed disassembly
         run: python3 tools/disasm.py stage0/hex0.bin
+
+  windows-x64-native:
+    name: Windows x64 Native PE32+ (.exe) Self-Hosting
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile native C VM (vm.c) and verify native Windows .exe self-hosting
+        shell: pwsh
+        run: |
+          mkdir -Force build | Out-Null
+          gcc -O2 -Wall -Wextra vm.c -o build/vm.exe
+          python bootstrap.py --vm ./build/vm.exe

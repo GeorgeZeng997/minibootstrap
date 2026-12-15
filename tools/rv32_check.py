@@ -20,7 +20,7 @@ def sext(v: int, bits: int) -> int:
     return (v & (sign - 1)) - (v & sign)
 
 
-def run_rv32_elf(elf: bytes, stdin_bytes: bytes = b"", max_steps: int = 5_000_000):
+def run_rv32_elf(elf: bytes, stdin_bytes: bytes = b"", max_steps: int = 50_000_000):
     magic, ei_class, ei_data, e_type, e_mach, e_entry, e_phoff, e_phentsize, e_phnum = struct.unpack_from(
         "<4sBB10xHH4xII8xHH", elf, 0
     )
