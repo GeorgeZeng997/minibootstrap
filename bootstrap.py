@@ -31,6 +31,7 @@ import time
 
 from vm import run_vm
 from tools.rv32_check import run_rv32_elf
+from tools.rv32_bare_check import run_rv32_bare_elf
 
 ROOT = pathlib.Path(__file__).resolve().parent
 BUILD = ROOT / "build"
@@ -139,11 +140,16 @@ def main():
     run_stage("4.8f pe64 -> asm1.exe", vm_bin, pe_path, pe_bin, asm1_bin, BUILD / "asm1.exe")
     run_stage("4.8g wasm -> c1_stage3.wasm", vm_bin, wasm_path, wasm_bin, c1_s3_bin, BUILD / "c1_stage3.wasm")
 
-    # Emit bare-metal RISC-V UART OS kernel (Direction E)
+    # Emit bare-metal RISC-V OS kernels (Direction E: BareOS + MiniOS-RV32)
     bare_os_asm = run_stage("4.9a c1_s3 -> bare_os.asm", vm_bin, c1_s3_path, c1_s3_bin, (ROOT / "examples" / "bare_os.c").read_bytes(), BUILD / "bare_os.asm")
     bare_os_bin_path = BUILD / "bare_os.bin"
     bare_os_bin = run_stage("4.9b asm1 -> bare_os.bin", vm_bin, asm1_path, asm1_bin, bare_os_asm, bare_os_bin_path)
-    run_stage("4.9c bare -> bare_os.bare.elf", vm_bin, bare_path, bare_bin, bare_os_bin, BUILD / "bare_os.bare.elf")
+    bare_os_elf = run_stage("4.9c bare -> bare_os.bare.elf", vm_bin, bare_path, bare_bin, bare_os_bin, BUILD / "bare_os.bare.elf")
+
+    minios_asm = run_stage("4.9d c1_s3 -> minios.asm", vm_bin, c1_s3_path, c1_s3_bin, (ROOT / "examples" / "minios.c").read_bytes(), BUILD / "minios.asm")
+    minios_bin_path = BUILD / "minios.bin"
+    minios_bin = run_stage("4.9e asm1 -> minios.bin", vm_bin, asm1_path, asm1_bin, minios_asm, minios_bin_path)
+    minios_elf = run_stage("4.9f bare -> minios.bare.elf", vm_bin, bare_path, bare_bin, minios_bin, BUILD / "minios.bare.elf")
 
     # Emit direct 3-Address IR + RegAlloc native Linux x86-64 ELFs (Direction A)
     run_stage("4.10a c1_x64 -> primes.dir", vm_bin, dirx64_path, dirx64_bin, (ROOT / "examples" / "primes.c").read_bytes(), BUILD / "primes.direct.x64.elf")
@@ -225,8 +231,37 @@ def main():
 
         print(f"  [PASS] {rel_path:<24} | rv32={len(elf_rv):5d}B | x64={len(elf_x64):5d}B | wasm={len(wasm_out):5d}B | out={run_out.decode().strip()}")
 
+    # Verify BareOS and MiniOS-RV32 on bare-metal RV32IM hardware simulator (CLINT + CSRs + ecall + UART0)
+    rc_b, out_b, st_b = run_rv32_bare_elf(bare_os_elf)
+    assert rc_b == 0 and b"fib(12)          : 144" in out_b and b"total primes     : 10" in out_b
+    print(f"  [OK] BareOS RV32IM bare-metal  : {len(bare_os_elf):6d} B | timer_irqs={st_b['timer_irqs']} | PASS")
+
+    minios_script = (
+        b"uname\nsched\nps\nmem\nls\ncat /etc/motd\n"
+        b"write /tmp/hi.txt hello_minios\ncat /tmp/hi.txt\nrm /tmp/hi.txt\n"
+        b"lisp\nlisp (let ((x 20) (y 22)) (+ x y))\ncc /src/hello.mc\nuptime\nhalt\n"
+    )
+    rc_m, out_m, st_m = run_rv32_bare_elf(minios_elf, minios_script)
+    assert rc_m == 0, f"MiniOS failed rc={rc_m}"
+    for needle in [
+        b"MiniOS-RV32 1.0 riscv32",
+        b"misa=0x40001100",
+        b"[sched] done!",
+        b"preempts=8",
+        b"selftest=PASS",
+        b"hello_minios",
+        b"[lisp] (fact 7)=5040 (fib 10)=55 /src/math.lisp=84",
+        b"[lisp] => 42",
+        b"[vm] 144",
+    ]:
+        assert needle in out_m, f"MiniOS missing {needle!r} in:\n{out_m.decode(errors='replace')}"
+    print(
+        f"  [OK] MiniOS-RV32 bare-metal OS : {len(minios_elf):6d} B | "
+        f"irqs={st_m['timer_irqs']} ecalls={st_m['ecall_traps']} | PASS"
+    )
+
     print("=" * 86)
-    print(f"  ALL STAGES, 5 BACKENDS & 8 EXAMPLES PASSED in {time.perf_counter() - total_t0:.2f}s!")
+    print(f"  ALL STAGES, 5 BACKENDS, 8 EXAMPLES & 2 BARE-METAL OSes PASSED in {time.perf_counter() - total_t0:.2f}s!")
     print("=" * 86)
 
 

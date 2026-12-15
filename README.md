@@ -1,6 +1,6 @@
 # minibootstrap
 
-A minimal, **human-auditable full-source compiler bootstrap ecosystem** — starting exclusively from a **124-byte binary seed (`hex0.bin`)**, bootstrapping an **optimizing self-hosting C compiler (`c1`)** via **two completely independent bootstrap trees (Assembly vs Forth)**, compiling **6 native/WebAssembly/bare-metal targets**, running **real C utilities (Lisp, LZ77, JSON, Bare-Metal RISC-V OS)**, and proving **6-way cross-architecture bit-for-bit reproducibility** plus a **live Ken Thompson "Trusting Trust" backdoor & DDC defense experiment**.
+A minimal, **human-auditable full-source compiler bootstrap ecosystem** — starting exclusively from a **124-byte binary seed (`hex0.bin`)**, bootstrapping an **optimizing self-hosting C compiler (`c1`)** via **two completely independent bootstrap trees (Assembly vs Forth)**, compiling **6 native/WebAssembly/bare-metal targets**, booting a **preemptive multitasking bare-metal RISC-V OS (`MiniOS-RV32`)** with **ZERO GCC/Clang**, running **real C utilities (Lisp, LZ77, JSON)**, and proving **6-way cross-architecture bit-for-bit reproducibility** plus a **live Ken Thompson "Trusting Trust" backdoor & DDC defense experiment**.
 
 ## Dual Independent Bootstrap Trees (Cross-Tree DDC Proof)
 
@@ -46,7 +46,11 @@ On every push, GitHub Actions verifies that compiling `stage3/c1.c` produces the
   - Peephole optimizer (push-load-pop elimination, compare+branch fusion, dead tail-jump removal) + `.bss` separation + immediate ALU/strength reduction → **-28.3% binary shrinkage** from `c1_stage1` to `c1_stage2`.
 - **Direct 3-Address IR + Register Allocation Native Compiler (`stage4/c1_x64.c`)**: Compiles C directly through TAC IR, constant folding, strength reduction, and linear-scan register allocation (`rbx`, `r12..r15`) to compact Linux x86-64 ELF64 (**1,427 B** for `primes`, ~6× smaller than translated code!).
 - **Parallel Independent Forth Bootstrap Tree (`alt_forth/`)**: `hex0 → forth0 → minic.fth → c1` bypasses `hex1`, `asm0`, and `c0`, proving bit-for-bit identical `c1_stage3.bin` output with far fewer pre-`c1` TCB lines.
-- **Bare-Metal RISC-V Firmware (`stage4/boot2rv32_bare.c` + `examples/bare_os.c`)**: Boots directly on `qemu-system-riscv32 -machine virt -bios none -nographic` (no Linux, no OpenSBI!), driving NS16550A UART0 MMIO (`0x10000000`) and shutting down cleanly via SiFive Test Finisher (`0x5555`).
+- **Bare-Metal Multitasking RISC-V OS (`MiniOS-RV32`: `stage4/boot2rv32_bare.c` + `examples/minios.c` + `examples/bare_os.c`)**:
+  - Compiled 100% by our 124B-bootstrapped `c1 -> asm1 -> boot2rv32_bare` chain (ZERO GCC/Clang!) and booted directly on `qemu-system-riscv32 -machine virt -bios none -nographic` (NO Linux, NO OpenSBI, NO libc!).
+  - Full M-mode trap handler (`mtvec`/`mscratch`/`mepc`/`mcause`/`misa`), real CLINT hardware timer interrupts (`mtime`/`mtimecmp`, `mcause=0x80000007`), and real RISC-V `ecall` syscalls (`mcause=11`).
+  - Includes a **4-task preemptive round-robin scheduler** (`sched`, `ps`), **256 KiB page frame allocator** (`mem`), **MiniFS** in-memory filesystem (`ls`, `cat`, `write`, `rm`), embedded **MiniLisp** interpreter (`lisp`), embedded **MiniC bytecode compiler & stack VM** (`cc`), and interactive **NS16550A UART0 shell** with clean SiFive Test Finisher (`0x5555`) shutdown.
+  - Verified both on real `qemu-system-riscv32` in CI and locally via our pure-Python RV32IM hardware simulator (`tools/rv32_bare_check.py`).
 - **Real Single-File C Programs**: [lisp.c](examples/lisp.c) (recursive Lisp with lexical closures), [lz77.c](examples/lz77.c) (lossless LZ77 compressor), [json.c](examples/json.c) (recursive JSON parser + function-pointer visitor), [quicksort.c](examples/quicksort.c), [primes.c](examples/primes.c).
 - **Live Ken Thompson "Trusting Trust" + DDC Experiment (`experiments/thompson_ddc.py`)**: Real self-replicating assembly quine Trojan that passes ordinary 3-stage bootstrap yet backdoors clean `experiments/login.c`, caught and eradicated via DDC.
 - **Interactive Browser Playground (`docs/index.html`)**: Run the entire 124B bootstrap chain and compile/run MiniC-2 & MiniLisp to WebAssembly live in your browser (GitHub Pages ready).
@@ -65,8 +69,11 @@ python alt_forth/compare_trees.py --vm ./build/vm
 # 3. Live Ken Thompson Backdoor + DDC Defense Demo:
 python experiments/thompson_ddc.py --vm ./build/vm
 
-# 4. Boot Bare-Metal RISC-V UART OS on QEMU (no Linux!):
+# 4. Boot Bare-Metal RISC-V OSes on QEMU (NO Linux, NO OpenSBI, ZERO GCC!):
 qemu-system-riscv32 -machine virt -bios none -nographic -kernel build/bare_os.bare.elf
+qemu-system-riscv32 -machine virt -bios none -nographic -kernel build/minios.bare.elf
+# Or test locally without QEMU using our bare-metal RV32IM hardware simulator:
+python tools/rv32_bare_check.py build/minios.bare.elf --stats --input "uname\nsched\nmem\nlisp\ncc /src/hello.mc\nhalt\n"
 
 # 5. Open Interactive Browser Playground:
 # Open docs/index.html directly in any browser (zero build step, zero server needed!)

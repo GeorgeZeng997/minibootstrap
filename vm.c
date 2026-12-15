@@ -17,7 +17,7 @@
 
 #define MEM_SIZE  (1024 * 1024)
 #define INIT_SP   0x000F0000u
-#define MAX_STEPS 200000000u
+#define MAX_STEPS 2000000000ULL
 
 static uint8_t mem[MEM_SIZE];
 
@@ -58,7 +58,7 @@ int main(int argc, char **argv) {
     uint32_t regs[16] = {0};
     regs[15] = INIT_SP;
     uint32_t pc = 0;
-    uint32_t steps = 0;
+    uint64_t steps = 0;
 
     while (steps < MAX_STEPS) {
         if (pc + 4 > MEM_SIZE) {
@@ -80,7 +80,7 @@ int main(int argc, char **argv) {
             if (imm16 == 0) {
                 fflush(stdout);
                 if (show_stats) {
-                    fprintf(stderr, "[vm.c] exit=%d steps=%u\n", (int32_t)regs[rs], steps);
+                    fprintf(stderr, "[vm.c] exit=%d steps=%llu\n", (int32_t)regs[rs], (unsigned long long)steps);
                 }
                 return (int32_t)regs[rs];
             } else if (imm16 == 1) {
@@ -169,6 +169,6 @@ int main(int argc, char **argv) {
         }
     }
 
-    fprintf(stderr, "vm: exceeded max steps (%u)\n", MAX_STEPS);
+    fprintf(stderr, "vm: exceeded max steps (%llu)\n", (unsigned long long)MAX_STEPS);
     return 1;
 }

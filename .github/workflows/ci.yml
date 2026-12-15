@@ -88,11 +88,23 @@ jobs:
           test "$(qemu-riscv32 ./build/json.rv32.elf || true)" = "JSON sum=140 max=124"
           qemu-riscv32 ./build/c1.rv32.elf < stage3/c1.c | qemu-riscv32 ./build/asm1.rv32.elf > build/c1_native_rv32.bin
           cmp build/c1_native_rv32.bin build/c1_stage3.bin
-          # Boot bare-metal RISC-V OS kernel (NO Linux, NO OpenSBI!) on QEMU virt machine!
+          # Boot BareOS bare-metal RISC-V kernel (NO Linux, NO OpenSBI!) on QEMU virt machine!
           timeout 15 qemu-system-riscv32 -machine virt -bios none -nographic -kernel build/bare_os.bare.elf | tee build/bare_uart.log
           grep -q "MiniBootstrap Bare-Metal RISC-V OS" build/bare_uart.log
           grep -q "fib(12)          : 144" build/bare_uart.log
           grep -q "total primes     : 10" build/bare_uart.log
+          # Boot MiniOS-RV32 multitasking bare-metal OS (CLINT preemption, ecall, MiniFS, Lisp, MiniC VM) on QEMU virt!
+          printf "uname\nsched\nps\nmem\nls\ncat /etc/motd\nwrite /tmp/hi.txt hello_minios\ncat /tmp/hi.txt\nrm /tmp/hi.txt\nlisp\nlisp (let ((x 20) (y 22)) (+ x y))\ncc /src/hello.mc\nuptime\nhalt\n" \
+            | timeout 25 qemu-system-riscv32 -machine virt -bios none -nographic -kernel build/minios.bare.elf \
+            | tee build/minios_uart.log
+          grep -q "MiniOS-RV32 1.0 riscv32" build/minios_uart.log
+          grep -q "\[sched\] done!" build/minios_uart.log
+          grep -q "preempts=8" build/minios_uart.log
+          grep -q "selftest=PASS" build/minios_uart.log
+          grep -q "hello_minios" build/minios_uart.log
+          grep -q "(fact 7)=5040 (fib 10)=55 /src/math.lisp=84" build/minios_uart.log
+          grep -q "\[lisp\] => 42" build/minios_uart.log
+          grep -q "\[vm\] 144" build/minios_uart.log
 
       - name: Ken Thompson Trusting Trust backdoor + DDC detection demo
         run: python3 experiments/thompson_ddc.py --vm ./build/vm

@@ -32,7 +32,7 @@ def s32(v: int) -> int:
     return v - 0x100000000 if v >= 0x80000000 else v
 
 
-def run_vm(program: bytes, stdin_bytes: bytes = b"", max_steps: int = 200_000_000):
+def run_vm(program: bytes, stdin_bytes: bytes = b"", max_steps: int = 2_000_000_000):
     """Execute a BootCPU-32 binary image. Returns (exit_code, stdout_bytes, stderr_bytes, steps)."""
     mem = bytearray(MEM_SIZE)
     if len(program) > INIT_SP:
