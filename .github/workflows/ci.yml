@@ -1,0 +1,20 @@
+name: Full-Source Bootstrap Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run full 4-stage bootstrap and 3-stage fixed-point check
+        run: python3 bootstrap.py
+      - name: Verify disassembler on 144-byte hex0 seed
+        run: python3 tools/disasm.py stage0/hex0.bin

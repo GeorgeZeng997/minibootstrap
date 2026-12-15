@@ -1,0 +1,198 @@
+# Stage 0.5: hex1 (154 instructions = 616 bytes, compiled by hex0.bin)
+# Two-pass hex assembler with arbitrary-length labels and address resolution:
+#   :name   define label at current output byte PC
+#   @name   emit 16-bit signed PC-relative instruction offset (addr-(pc+2))>>2
+#   ^name   emit 16-bit upper address (addr >> 16)
+#   _name   emit 16-bit lower address (addr & 0xFFFF)
+#   $name   emit 32-bit big-endian absolute address
+#   # ...   line comment
+#   0-9a-f  hex byte pairs
+#
+# Memory layout:
+#   0x10000 .. 0x4FFFF : input source buffer (NUL-terminated)
+#   0x50000 .. 0x6FFFF : symbol table (32B/entry: 28B NUL-term name + 4B addr)
+
+# --- Read stdin into 0x10000 (idx 0..6) ---
+03 20 0001   # 000: lui  r2, r0, 1      (0x10000)
+00 10 0001   # 001: getc r1             (:read_loop)
+0E 10 0003   # 002: blt  r1, r0, 006    (read_done)
+0B 12 0000   # 003: stb  r1, r2, 0
+02 22 0001   # 004: addi r2, r2, 1
+0F 00 FFFB   # 005: jmp  001            (read_loop)
+0B 02 0000   # 006: stb  r0, r2, 0      (:read_done)
+
+# --- Init sym_end=0x50000, pass=0 (idx 7..8) ---
+03 C0 0005   # 007: lui  r12, r0, 5     (sym_end = 0x50000)
+02 B0 0000   # 008: ldi  r11, 0         (pass = 0)
+
+# --- pass_start (idx 9..12) ---
+03 90 0001   # 009: lui  r9, r0, 1      (ptr = 0x10000)
+02 A0 0000   # 010: ldi  r10, 0         (pc = 0)
+02 80 0000   # 011: ldi  r8, 0          (nib_state = 0)
+02 70 0000   # 012: ldi  r7, 0          (nib_hi = 0)
+
+# --- pass_loop (idx 13..15) ---
+0A 19 0000   # 013: ldb  r1, r9, 0
+0C 10 0061   # 014: beq  r1, r0, 112    (pass_end)
+02 99 0001   # 015: addi r9, r9, 1
+
+# --- '#' comment (idx 16..23) ---
+02 20 0023   # 016: ldi  r2, 0x23 ('#')
+0D 12 0006   # 017: bne  r1, r2, 024    (chk_colon)
+0A 19 0000   # 018: ldb  r1, r9, 0      (:cmt_loop)
+0C 10 005C   # 019: beq  r1, r0, 112    (pass_end)
+02 99 0001   # 020: addi r9, r9, 1
+02 20 000A   # 021: ldi  r2, 0x0A ('\n')
+0D 12 FFFB   # 022: bne  r1, r2, 018    (cmt_loop)
+0F 00 FFF5   # 023: jmp  013            (pass_loop)
+
+# --- ':' label definition (idx 24..42) ---
+02 20 003A   # 024: ldi  r2, 0x3A (':')
+0D 12 0011   # 025: bne  r1, r2, 043    (chk_ref)
+0C B0 0002   # 026: beq  r11, r0, 029   (def_lbl)
+0F E0 0058   # 027: call 116            (skip_label)
+0F 00 FFF0   # 028: jmp  013            (pass_loop)
+02 4C 0000   # 029: mov  r4, r12        (:def_lbl)
+02 20 0021   # 030: ldi  r2, 0x21
+02 30 0023   # 031: ldi  r3, 0x23 ('#')
+0A 19 0000   # 032: ldb  r1, r9, 0      (:def_loop)
+0E 12 0005   # 033: blt  r1, r2, 039    (def_done)
+0C 13 0004   # 034: beq  r1, r3, 039    (def_done)
+0B 14 0000   # 035: stb  r1, r4, 0
+02 99 0001   # 036: addi r9, r9, 1
+02 44 0001   # 037: addi r4, r4, 1
+0F 00 FFF9   # 038: jmp  032            (def_loop)
+0B 04 0000   # 039: stb  r0, r4, 0      (:def_done)
+09 AC 001C   # 040: stw  r10, r12, 28
+02 CC 0020   # 041: addi r12, r12, 32
+0F 00 FFE2   # 042: jmp  013            (pass_loop)
+
+# --- '@', '^', '_', '$' label reference (idx 43..83) ---
+02 20 0040   # 043: ldi  r2, 0x40 ('@')
+0C 12 0006   # 044: beq  r1, r2, 051    (do_ref)
+02 20 005E   # 045: ldi  r2, 0x5E ('^')
+0C 12 0004   # 046: beq  r1, r2, 051    (do_ref)
+02 20 005F   # 047: ldi  r2, 0x5F ('_')
+0C 12 0002   # 048: beq  r1, r2, 051    (do_ref)
+02 20 0024   # 049: ldi  r2, 0x24 ('$')
+0D 12 0021   # 050: bne  r1, r2, 084    (chk_hex)
+
+02 61 0000   # 051: mov  r6, r1         (:do_ref)
+0D B0 0007   # 052: bne  r11, r0, 060   (ref_p1)
+0F E0 003E   # 053: call 116            (skip_label)
+02 20 0024   # 054: ldi  r2, 0x24 ('$')
+0C 62 0002   # 055: beq  r6, r2, 058    (ref_p0_4)
+02 AA 0002   # 056: addi r10, r10, 2
+0F 00 FFD3   # 057: jmp  013            (pass_loop)
+02 AA 0004   # 058: addi r10, r10, 4    (:ref_p0_4)
+0F 00 FFD1   # 059: jmp  013            (pass_loop)
+
+0F E0 0044   # 060: call 129            (:ref_p1 -> find_label)
+02 20 0040   # 061: ldi  r2, 0x40 ('@')
+0D 62 0006   # 062: bne  r6, r2, 069    (ref_hi)
+02 2A 0002   # 063: addi r2, r10, 2
+01 11 0201   # 064: sub  r1, r1, r2
+02 20 0002   # 065: ldi  r2, 2
+01 11 020A   # 066: sar  r1, r1, r2
+0F E0 0038   # 067: call 124            (emit2)
+0F 00 FFC8   # 068: jmp  013            (pass_loop)
+
+02 20 005E   # 069: ldi  r2, 0x5E ('^') (:ref_hi)
+0D 62 0003   # 070: bne  r6, r2, 074    (ref_lo)
+07 11 0010   # 071: shri r1, r1, 16
+0F E0 0033   # 072: call 124            (emit2)
+0F 00 FFC3   # 073: jmp  013            (pass_loop)
+
+02 20 005F   # 074: ldi  r2, 0x5F ('_') (:ref_lo)
+0D 62 0002   # 075: bne  r6, r2, 078    (ref_abs)
+0F E0 002F   # 076: call 124            (emit2)
+0F 00 FFBF   # 077: jmp  013            (pass_loop)
+
+02 51 0000   # 078: mov  r5, r1         (:ref_abs)
+07 15 0010   # 079: shri r1, r5, 16
+0F E0 002B   # 080: call 124            (emit2)
+02 15 0000   # 081: mov  r1, r5
+0F E0 0029   # 082: call 124            (emit2)
+0F 00 FFB9   # 083: jmp  013            (pass_loop)
+
+# --- Hex digit parsing (idx 84..111) ---
+02 20 0030   # 084: ldi  r2, 0x30 ('0') (:chk_hex)
+0E 12 FFB7   # 085: blt  r1, r2, 013    (pass_loop)
+02 20 003A   # 086: ldi  r2, 0x3A
+0E 12 0009   # 087: blt  r1, r2, 097    (h_dig)
+02 20 0041   # 088: ldi  r2, 0x41 ('A')
+0E 12 FFB3   # 089: blt  r1, r2, 013    (pass_loop)
+02 20 0047   # 090: ldi  r2, 0x47
+0E 12 0007   # 091: blt  r1, r2, 099    (h_up)
+02 20 0061   # 092: ldi  r2, 0x61 ('a')
+0E 12 FFAF   # 093: blt  r1, r2, 013    (pass_loop)
+02 20 0067   # 094: ldi  r2, 0x67
+0E 12 0005   # 095: blt  r1, r2, 101    (h_lo)
+0F 00 FFAC   # 096: jmp  013            (pass_loop)
+
+02 11 FFD0   # 097: addi r1, r1, -0x30  (:h_dig)
+0F 00 0003   # 098: jmp  102            (h_emit)
+02 11 FFC9   # 099: addi r1, r1, -0x37  (:h_up)
+0F 00 0001   # 100: jmp  102            (h_emit)
+02 11 FFA9   # 101: addi r1, r1, -0x57  (:h_lo)
+
+0D 80 0003   # 102: bne  r8, r0, 106    (:h_emit -> h_low)
+06 71 0004   # 103: shli r7, r1, 4
+02 80 0001   # 104: ldi  r8, 1
+0F 00 FFA3   # 105: jmp  013            (pass_loop)
+01 77 0106   # 106: or   r7, r7, r1     (:h_low)
+02 80 0000   # 107: ldi  r8, 0
+0C B0 0001   # 108: beq  r11, r0, 110   (h_inc)
+00 07 0002   # 109: putc r7
+02 AA 0001   # 110: addi r10, r10, 1    (:h_inc)
+0F 00 FF9D   # 111: jmp  013            (pass_loop)
+
+# --- End of pass (idx 112..115) ---
+0D B0 0002   # 112: bne  r11, r0, 115   (:pass_end -> all_done)
+02 B0 0001   # 113: ldi  r11, 1
+0F 00 FF96   # 114: jmp  009            (pass_start)
+00 00 0000   # 115: halt r0             (:all_done)
+
+# --- skip_label (idx 116..123) ---
+02 20 0021   # 116: ldi  r2, 0x21
+02 30 0023   # 117: ldi  r3, 0x23 ('#')
+0A 19 0000   # 118: ldb  r1, r9, 0      (:sl_loop)
+0E 12 0003   # 119: blt  r1, r2, 123    (sl_done)
+0C 13 0002   # 120: beq  r1, r3, 123    (sl_done)
+02 99 0001   # 121: addi r9, r9, 1
+0F 00 FFFB   # 122: jmp  118            (sl_loop)
+0F 0E 0000   # 123: ret                 (:sl_done)
+
+# --- emit2 (idx 124..128) ---
+07 21 0008   # 124: shri r2, r1, 8
+00 02 0002   # 125: putc r2
+00 01 0002   # 126: putc r1
+02 AA 0002   # 127: addi r10, r10, 2
+0F 0E 0000   # 128: ret
+
+# --- find_label (idx 129..153) ---
+03 20 0005   # 129: lui  r2, r0, 5      (0x50000)
+0C 2C 0013   # 130: beq  r2, r12, 150   (:fl_outer -> fl_err)
+02 39 0000   # 131: mov  r3, r9
+02 42 0000   # 132: mov  r4, r2
+0A 13 0000   # 133: ldb  r1, r3, 0      (:fl_cmp)
+02 50 0021   # 134: ldi  r5, 0x21
+0E 15 0007   # 135: blt  r1, r5, 143    (fl_end)
+02 50 0023   # 136: ldi  r5, 0x23 ('#')
+0C 15 0005   # 137: beq  r1, r5, 143    (fl_end)
+0A 54 0000   # 138: ldb  r5, r4, 0
+0D 15 0008   # 139: bne  r1, r5, 148    (fl_next)
+02 33 0001   # 140: addi r3, r3, 1
+02 44 0001   # 141: addi r4, r4, 1
+0F 00 FFF6   # 142: jmp  133            (fl_cmp)
+0A 54 0000   # 143: ldb  r5, r4, 0      (:fl_end)
+0D 50 0003   # 144: bne  r5, r0, 148    (fl_next)
+02 93 0000   # 145: mov  r9, r3
+08 12 001C   # 146: ldw  r1, r2, 28
+0F 0E 0000   # 147: ret
+02 22 0020   # 148: addi r2, r2, 32     (:fl_next)
+0F 00 FFEC   # 149: jmp  130            (fl_outer)
+02 10 0021   # 150: ldi  r1, 0x21 ('!') (:fl_err)
+00 01 0003   # 151: puterr r1
+02 10 0001   # 152: ldi  r1, 1
+00 01 0000   # 153: halt r1

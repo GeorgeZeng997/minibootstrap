@@ -1,0 +1,815 @@
+# Stage 1: asm0 (Symbolic Two-Pass Assembler for BootCPU-32, written in hex1)
+# Compiled by hex1.bin -> asm0.bin
+#
+# Supported syntax:
+#   # ...              line comment
+#   :label             define label at current PC
+#   .byte <int>        emit 1 byte
+#   .word <int|label>  emit 4-byte big-endian word
+#   .zero <n>          emit n zero bytes
+#   .align4            pad with 0 bytes to 4-byte boundary
+#   .str "..."         emit NUL-terminated string (\n \r \t \0 \\ \")
+#   Instructions:
+#     R3: add sub mul div mod and or xor shl shr sar eq ne lt le gt ge  rd rs rt
+#     I2: addi ori andi shli shri ldw stw ldb stb                       rd rs imm
+#     I1: ldi lui                                                       rd imm
+#     MOV: mov                                                          rd rs
+#     BR2: beq bne blt                                                  rd rs label
+#     J1: jmp call                                                      label
+#     SYS/JR: halt putc puterr jmpr callr (rs), getc (rd), ret
+#     Pseudo: la rd label (lui+ori), li32 rd imm32 (lui+ori)
+#
+# Memory layout:
+#   0x10000 .. 0x6FFFF : input source buffer (NUL-terminated)
+#   0x70000 .. 0x703FF : 256-bucket hash table heads (zero-init by VM)
+#   0x70400 .. 0xCFFFF : symbol pool (40B/entry: next[4], addr[4], name[32])
+#   0xD0000 .. 0xD00FF : current token buffer (r13)
+#
+# Persistent registers:
+#   r9  = input cursor
+#   r10 = output PC
+#   r11 = pass (0 or 1)
+#   r12 = sym_ptr (starts at 0x70400)
+#   r13 = TOKBUF (0xD0000)
+
+:start
+  # Read stdin into 0x10000
+  03 20 0001         # lui r2, 1 (0x10000)
+:read_in
+  00 10 0001         # getc r1
+  0E 10 @read_done   # blt r1, r0, read_done
+  0B 12 0000         # stb r1, r2, 0
+  02 22 0001         # addi r2, r2, 1
+  0F 00 @read_in     # jmp read_in
+:read_done
+  0B 02 0000         # stb r0, r2, 0
+
+  # Init persistent state
+  03 C0 0007         # lui r12, 7
+  04 CC 0400         # ori r12, r12, 0x0400 (0x70400)
+  03 D0 000D         # lui r13, 0xD (0xD0000 = TOKBUF)
+  02 B0 0000         # ldi r11, 0 (pass = 0)
+
+:pass_start
+  03 90 0001         # lui r9, 1 (ptr = 0x10000)
+  02 A0 0000         # ldi r10, 0 (pc = 0)
+
+:main_loop
+  0F E0 @read_tok    # call read_tok -> r1=1 if token, 0 if EOF
+  0C 10 @pass_end    # beq r1, r0, pass_end
+
+  # Check ':label'
+  0A 1D 0000         # ldb r1, r13, 0
+  02 20 003A         # ldi r2, ':'
+  0D 12 @chk_dir     # bne r1, r2, chk_dir
+  0D B0 @main_loop   # if pass != 0, ignore label def
+  02 1D 0001         # addi r1, r13, 1 (name after ':')
+  02 2A 0000         # mov r2, r10 (pc)
+  0F E0 @sym_def     # call sym_def
+  0F 00 @main_loop   # jmp main_loop
+
+:chk_dir
+  02 20 002E         # ldi r2, '.'
+  0D 12 @chk_mnem    # bne r1, r2, chk_mnem
+
+  # .byte
+  02 1D 0000         # mov r1, r13
+  03 20 ^s_byte      # la r2, s_byte
+  04 22 _s_byte
+  0F E0 @streq
+  0C 10 @dir_word
+  0F E0 @parse_int
+  0F E0 @emit1
+  0F 00 @main_loop
+
+:dir_word
+  02 1D 0000
+  03 20 ^s_word
+  04 22 _s_word
+  0F E0 @streq
+  0C 10 @dir_zero
+  0F E0 @read_tok
+  0C 10 @err_tok
+  0A 1D 0000         # check if '-' or '0'..'9'
+  02 20 002D         # '-'
+  0C 12 @dw_int
+  02 20 0030         # '0'
+  0E 12 @dw_sym
+  02 20 003A         # '9'+1
+  0E 12 @dw_int
+:dw_sym
+  02 10 0000         # val = 0 in pass 0
+  0C B0 @dw_emit
+  02 1D 0000
+  0F E0 @sym_find
+  0F 00 @dw_emit
+:dw_int
+  02 1D 0000
+  0F E0 @atoi
+:dw_emit
+  0F E0 @emit4
+  0F 00 @main_loop
+
+:dir_zero
+  02 1D 0000
+  03 20 ^s_zero
+  04 22 _s_zero
+  0F E0 @streq
+  0C 10 @dir_align4
+  0F E0 @parse_int
+  02 61 0000         # r6 = count
+:dz_loop
+  0E 60 @main_loop   # blt r6, r0, main_loop
+  0C 60 @main_loop   # beq r6, r0, main_loop
+  02 10 0000
+  0F E0 @emit1
+  02 66 FFFF         # addi r6, r6, -1
+  0F 00 @dz_loop
+
+:dir_align4
+  02 1D 0000
+  03 20 ^s_align4
+  04 22 _s_align4
+  0F E0 @streq
+  0C 10 @dir_str
+:da_loop
+  05 1A 0003         # andi r1, r10, 3
+  0C 10 @main_loop
+  02 10 0000
+  0F E0 @emit1
+  0F 00 @da_loop
+
+:dir_str
+  02 1D 0000
+  03 20 ^s_str
+  04 22 _s_str
+  0F E0 @streq
+  0C 10 @err_tok
+  0F E0 @skip_ws
+  0A 19 0000         # expect '"'
+  02 20 0022
+  0D 12 @err_tok
+  02 99 0001         # consume opening '"'
+:ds_loop
+  0A 19 0000
+  0C 10 @err_tok     # unexpected EOF
+  02 99 0001
+  02 20 0022         # '"'
+  0C 12 @ds_done
+  02 20 005C         # '\'
+  0D 12 @ds_emit
+  # Escape sequence
+  0A 19 0000
+  02 99 0001
+  02 20 006E         # 'n'
+  0D 12 @ds_er
+  02 10 000A
+  0F 00 @ds_emit
+:ds_er
+  02 20 0072         # 'r'
+  0D 12 @ds_et
+  02 10 000D
+  0F 00 @ds_emit
+:ds_et
+  02 20 0074         # 't'
+  0D 12 @ds_e0
+  02 10 0009
+  0F 00 @ds_emit
+:ds_e0
+  02 20 0030         # '0'
+  0D 12 @ds_emit
+  02 10 0000
+:ds_emit
+  0F E0 @emit1
+  0F 00 @ds_loop
+:ds_done
+  02 10 0000         # trailing NUL
+  0F E0 @emit1
+  0F 00 @main_loop
+
+# --- Instruction mnemonic dispatch ---
+:chk_mnem
+  02 1D 0000         # r1 = TOKBUF
+  0F E0 @lookup_mnem # returns entry ptr in r1, or 0
+  0C 10 @err_tok
+  02 81 0000         # r8 = entry ptr
+  0A 68 0008         # r6 = fmt
+  0A 78 0009         # r7 = op
+
+  # fmt 1: R3 (rd rs rt)
+  02 20 0001
+  0D 62 @fmt2
+  0F E0 @parse_reg
+  02 51 0000         # r5 = rd
+  0F E0 @parse_reg
+  02 41 0000         # r4 = rs
+  0F E0 @parse_reg   # r1 = rt
+  06 55 0014         # rd << 20
+  06 44 0010         # rs << 16
+  06 11 0008         # rt << 8
+  06 77 0018         # op << 24
+  01 11 0506         # or r1, r1, r5
+  01 11 0406         # or r1, r1, r4
+  01 11 0706         # or r1, r1, r7
+  0A 28 000B         # r2 = func (aux2)
+  01 11 0206         # or r1, r1, r2
+  0F E0 @emit4
+  0F 00 @main_loop
+
+  # fmt 2: I2 (rd rs imm16)
+:fmt2
+  02 20 0002
+  0D 62 @fmt3
+  0F E0 @parse_reg
+  02 51 0000         # r5 = rd
+  0F E0 @parse_reg
+  02 41 0000         # r4 = rs
+  0F E0 @parse_int   # r1 = imm
+  05 11 FFFF         # imm & 0xFFFF
+  06 77 0018
+  06 55 0014
+  06 44 0010
+  01 11 0706
+  01 11 0506
+  01 11 0406
+  0F E0 @emit4
+  0F 00 @main_loop
+
+  # fmt 3: I1 (rd imm16, rs=0)
+:fmt3
+  02 20 0003
+  0D 62 @fmt4
+  0F E0 @parse_reg
+  02 51 0000         # r5 = rd
+  0F E0 @parse_int   # r1 = imm
+  05 11 FFFF
+  06 77 0018
+  06 55 0014
+  01 11 0706
+  01 11 0506
+  0F E0 @emit4
+  0F 00 @main_loop
+
+  # fmt 4: MOV (rd rs -> addi rd, rs, 0)
+:fmt4
+  02 20 0004
+  0D 62 @fmt5
+  0F E0 @parse_reg
+  02 51 0000         # r5 = rd
+  0F E0 @parse_reg   # r1 = rs
+  06 77 0018
+  06 55 0014
+  06 11 0010
+  01 11 0706
+  01 11 0506
+  0F E0 @emit4
+  0F 00 @main_loop
+
+  # fmt 5: BR2 (rd rs label)
+:fmt5
+  02 20 0005
+  0D 62 @fmt6
+  0F E0 @parse_reg
+  02 51 0000         # r5 = rd
+  0F E0 @parse_reg
+  02 41 0000         # r4 = rs
+  0F E0 @read_tok
+  0C 10 @err_tok
+  02 10 0000
+  0C B0 @fmt5_emit
+  02 1D 0000
+  0F E0 @sym_find    # r1 = target addr
+  02 2A 0004         # r2 = pc + 4
+  01 11 0201         # r1 = target - (pc + 4)
+  02 20 0002
+  01 11 020A         # sar r1, r1, 2
+:fmt5_emit
+  05 11 FFFF
+  06 77 0018
+  06 55 0014
+  06 44 0010
+  01 11 0706
+  01 11 0506
+  01 11 0406
+  0F E0 @emit4
+  0F 00 @main_loop
+
+  # fmt 6: J1 (label; rd=aux1, rs=0)
+:fmt6
+  02 20 0006
+  0D 62 @fmt7
+  0F E0 @read_tok
+  0C 10 @err_tok
+  02 10 0000
+  0C B0 @fmt6_emit
+  02 1D 0000
+  0F E0 @sym_find
+  02 2A 0004
+  01 11 0201
+  02 20 0002
+  01 11 020A         # sar r1, r1, 2
+:fmt6_emit
+  05 11 FFFF
+  0A 58 000A         # r5 = aux1 (rd)
+  06 77 0018
+  06 55 0014
+  01 11 0706
+  01 11 0506
+  0F E0 @emit4
+  0F 00 @main_loop
+
+  # fmt 7: SYS_RS / JR (1 reg in rs; rd=aux1, imm=aux2)
+:fmt7
+  02 20 0007
+  0D 62 @fmt8
+  0F E0 @parse_reg   # r1 = rs
+  0A 58 000A         # r5 = aux1 (rd)
+  0A 48 000B         # r4 = aux2 (imm)
+  06 77 0018
+  06 55 0014
+  06 11 0010
+  01 11 0706
+  01 11 0506
+  01 11 0406
+  0F E0 @emit4
+  0F 00 @main_loop
+
+  # fmt 8: SYS_RD (getc rd; rs=0, imm=aux2)
+:fmt8
+  02 20 0008
+  0D 62 @fmt9
+  0F E0 @parse_reg   # r1 = rd
+  0A 48 000B         # r4 = aux2 (imm)
+  06 77 0018
+  06 11 0014
+  01 11 0706
+  01 11 0406
+  0F E0 @emit4
+  0F 00 @main_loop
+
+  # fmt 9: RET (0 regs -> 0x0F0E0000)
+:fmt9
+  02 20 0009
+  0D 62 @fmt10
+  03 10 0F0E
+  0F E0 @emit4
+  0F 00 @main_loop
+
+  # fmt 10: LA rd label (lui rd, 0, hi16; ori rd, rd, lo16)
+:fmt10
+  02 20 000A
+  0D 62 @fmt11
+  0F E0 @parse_reg
+  02 51 0000         # r5 = rd
+  0F E0 @read_tok
+  0C 10 @err_tok
+  02 40 0000         # r4 = addr (0 in pass 0)
+  0C B0 @fmt10_emit
+  02 1D 0000
+  0F E0 @sym_find
+  02 41 0000         # r4 = addr
+:fmt10_emit
+  # insn 1: lui rd, r0, hi16
+  07 14 0010         # r1 = addr >> 16
+  03 20 0300         # 0x03000000 (LUI)
+  06 35 0014         # rd << 20
+  01 11 0206
+  01 11 0306
+  0F E0 @emit4
+  # insn 2: ori rd, rd, lo16
+  05 14 FFFF         # r1 = addr & 0xFFFF
+  03 20 0400         # 0x04000000 (ORI)
+  06 35 0014         # rd << 20
+  06 65 0010         # rd << 16
+  01 11 0206
+  01 11 0306
+  01 11 0606
+  0F E0 @emit4
+  0F 00 @main_loop
+
+  # fmt 11: LI32 rd imm32 (lui rd, 0, hi16; ori rd, rd, lo16)
+:fmt11
+  0F E0 @parse_reg
+  02 51 0000         # r5 = rd
+  0F E0 @parse_int
+  02 41 0000         # r4 = imm32
+  0F 00 @fmt10_emit  # share lui+ori emission!
+
+# --- End of pass ---
+:pass_end
+  0D B0 @all_done
+  02 B0 0001         # pass = 1
+  0F 00 @pass_start
+:all_done
+  00 00 0000         # halt 0
+
+# ======================== SUBROUTINES ========================
+
+# skip_ws: skip <= 0x20, ',', and '#...\n'
+:skip_ws
+  0A 19 0000
+  0C 10 @sw_done
+  02 20 0021
+  0E 12 @sw_adv      # <= 0x20
+  02 20 002C         # ','
+  0C 12 @sw_adv
+  02 20 0023         # '#'
+  0D 12 @sw_done
+:sw_cmt
+  02 99 0001
+  0A 19 0000
+  0C 10 @sw_done
+  02 20 000A         # '\n'
+  0D 12 @sw_cmt
+:sw_adv
+  02 99 0001
+  0F 00 @skip_ws
+:sw_done
+  0F 0E 0000         # ret
+
+# read_tok: read next whitespace/comma/comment-delimited token into TOKBUF (r13)
+# returns r1 = 1 on success, 0 on EOF
+:read_tok
+  02 FF FFFC         # push lr
+  09 EF 0000
+  0F E0 @skip_ws
+  0A 19 0000
+  0C 10 @rt_eof
+  02 3D 0000         # r3 = dest = TOKBUF
+:rt_loop
+  0A 19 0000
+  02 20 0021
+  0E 12 @rt_end
+  02 20 002C         # ','
+  0C 12 @rt_end
+  02 20 0023         # '#'
+  0C 12 @rt_end
+  0B 13 0000
+  02 99 0001
+  02 33 0001
+  0F 00 @rt_loop
+:rt_end
+  0B 03 0000         # NUL
+  02 10 0001         # return 1
+  08 EF 0000
+  02 FF 0004
+  0F 0E 0000
+:rt_eof
+  02 10 0000         # return 0
+  08 EF 0000
+  02 FF 0004
+  0F 0E 0000
+
+# emit1(r1): emit 1 byte if pass==1, pc += 1
+:emit1
+  0C B0 @e1_inc
+  00 01 0002         # putc r1
+:e1_inc
+  02 AA 0001
+  0F 0E 0000
+
+# emit4(r1): emit 4 big-endian bytes if pass==1, pc += 4
+:emit4
+  0C B0 @e4_inc
+  07 21 0018         # >> 24
+  00 02 0002
+  07 21 0010         # >> 16
+  00 02 0002
+  07 21 0008         # >> 8
+  00 02 0002
+  00 01 0002         # & 0xFF
+:e4_inc
+  02 AA 0004
+  0F 0E 0000
+
+# streq(r1, r2) -> r1 = 1 if equal, 0 otherwise (clobbers r1..r4)
+:streq
+  0A 31 0000
+  0A 42 0000
+  0D 34 @sq_no
+  0C 30 @sq_yes
+  02 11 0001
+  02 22 0001
+  0F 00 @streq
+:sq_yes
+  02 10 0001
+  0F 0E 0000
+:sq_no
+  02 10 0000
+  0F 0E 0000
+
+# hash_str(r1=str) -> r1 = bucket addr (0x70000 + (h<<2)) (clobbers r1..r4)
+:hash_str
+  02 20 0000         # h = 0
+:hs_loop
+  0A 31 0000
+  0C 30 @hs_done
+  06 42 0005         # r4 = h << 5
+  01 24 0200         # r2 = (h<<5) + h = h*33
+  01 22 0300         # r2 += ch
+  02 11 0001
+  0F 00 @hs_loop
+:hs_done
+  05 22 00FF         # h &= 255
+  06 22 0002         # h <<= 2
+  03 10 0007         # 0x70000
+  01 11 0200         # bucket = 0x70000 + (h<<2)
+  0F 0E 0000
+
+# sym_def(r1=name, r2=addr)
+:sym_def
+  02 FF FFF4         # push lr, r5, r6
+  09 EF 0000
+  09 5F 0004
+  09 6F 0008
+  02 51 0000         # r5 = name
+  02 62 0000         # r6 = addr
+  0F E0 @hash_str    # r1 = bucket ptr
+  08 21 0000         # r2 = old_head
+  09 2C 0000         # sym->next = old_head
+  09 6C 0004         # sym->addr = addr
+  09 C1 0000         # *bucket = sym_ptr
+  # copy name to sym_ptr + 8
+  02 3C 0008         # r3 = dest
+:sd_cpy
+  0A 45 0000
+  0B 43 0000
+  0C 40 @sd_done
+  02 55 0001
+  02 33 0001
+  0F 00 @sd_cpy
+:sd_done
+  02 CC 0028         # sym_ptr += 40
+  08 EF 0000
+  08 5F 0004
+  08 6F 0008
+  02 FF 000C
+  0F 0E 0000
+
+# sym_find(r1=name) -> r1 = addr (halts with ?name on error)
+:sym_find
+  02 FF FFF0         # push lr, r4, r5, r6
+  09 EF 0000
+  09 4F 0004
+  09 5F 0008
+  09 6F 000C
+  02 51 0000         # r5 = name
+  0F E0 @hash_str    # r1 = bucket
+  08 61 0000         # r6 = cur entry
+:sf_loop
+  0C 60 @sf_err
+  02 15 0000         # r1 = name
+  02 26 0008         # r2 = cur + 8
+  0F E0 @streq
+  0D 10 @sf_found
+  08 66 0000         # cur = cur->next
+  0F 00 @sf_loop
+:sf_found
+  08 16 0004         # r1 = cur->addr
+  08 EF 0000
+  08 4F 0004
+  08 5F 0008
+  08 6F 000C
+  02 FF 0010
+  0F 0E 0000
+:sf_err
+  02 10 003F         # '?'
+  00 01 0003         # puterr
+  02 15 0000         # print r5 (name)
+:sf_ep
+  0A 21 0000
+  0C 20 @sf_eh
+  00 02 0003
+  02 11 0001
+  0F 00 @sf_ep
+:sf_eh
+  02 10 000A
+  00 01 0003
+  02 10 0001
+  00 01 0000         # halt 1
+
+# err_tok: print '!' + TOKBUF + '\n' to stderr and halt 1
+:err_tok
+  02 10 0021         # '!'
+  00 01 0003
+  02 1D 0000         # TOKBUF
+:et_loop
+  0A 21 0000
+  0C 20 @et_end
+  00 02 0003
+  02 11 0001
+  0F 00 @et_loop
+:et_end
+  02 10 000A
+  00 01 0003
+  02 10 0001
+  00 01 0000         # halt 1
+
+# parse_reg -> r1 (0..15)
+:parse_reg
+  02 FF FFFC
+  09 EF 0000
+  0F E0 @read_tok
+  0C 10 @err_tok
+  0A 1D 0000
+  02 20 0072         # 'r'
+  0D 12 @err_tok
+  02 1D 0001         # atoi(TOKBUF + 1)
+  0F E0 @atoi
+  0E 10 @err_tok     # < 0
+  02 20 0010         # 16
+  0E 12 @pr_ok
+  0F 00 @err_tok
+:pr_ok
+  08 EF 0000
+  02 FF 0004
+  0F 0E 0000
+
+# parse_int -> r1
+:parse_int
+  02 FF FFFC
+  09 EF 0000
+  0F E0 @read_tok
+  0C 10 @err_tok
+  02 1D 0000
+  0F E0 @atoi
+  08 EF 0000
+  02 FF 0004
+  0F 0E 0000
+
+# atoi(r1=str) -> r1 (supports optional '-', decimal, or 0x hex)
+# clobbers r1..r3, preserves r4..r13
+:atoi
+  02 FF FFF4         # push r4, r5, r6
+  09 4F 0000
+  09 5F 0004
+  09 6F 0008
+  02 50 0000         # r5 = neg (0)
+  02 20 0000         # r2 = acc (0)
+  0A 31 0000
+  02 40 002D         # '-'
+  0D 34 @at_chkhex
+  02 50 0001         # neg = 1
+  02 11 0001
+:at_chkhex
+  0A 31 0000
+  02 40 0030         # '0'
+  0D 34 @at_dec
+  0A 31 0001
+  02 40 0078         # 'x'
+  0C 34 @at_hex
+  02 40 0058         # 'X'
+  0D 34 @at_dec
+:at_hex
+  02 11 0002         # skip "0x"
+:at_hloop
+  0A 31 0000
+  0C 30 @at_done
+  02 40 003A         # '9'+1
+  0E 34 @at_hd
+  02 40 0047         # 'F'+1
+  0E 34 @at_hu
+  02 33 FFA9         # -0x57 ('a'-10)
+  0F 00 @at_hacc
+:at_hd
+  02 33 FFD0         # -0x30
+  0F 00 @at_hacc
+:at_hu
+  02 33 FFC9         # -0x37
+:at_hacc
+  06 22 0004         # acc <<= 4
+  01 22 0306         # acc |= dig
+  02 11 0001
+  0F 00 @at_hloop
+:at_dec
+  02 60 000A         # r6 = 10
+:at_dloop
+  0A 31 0000
+  0C 30 @at_done
+  02 33 FFD0         # ch - '0'
+  01 22 0602         # acc *= 10
+  01 22 0300         # acc += dig
+  02 11 0001
+  0F 00 @at_dloop
+:at_done
+  0C 50 @at_ret
+  01 20 0201         # r2 = 0 - r2
+:at_ret
+  02 12 0000         # r1 = acc
+  08 4F 0000
+  08 5F 0004
+  08 6F 0008
+  02 FF 000C
+  0F 0E 0000
+
+# lookup_mnem(r1=tok) -> r1 = table entry ptr or 0
+:lookup_mnem
+  02 FF FFF4         # push lr, r5, r6
+  09 EF 0000
+  09 5F 0004
+  09 6F 0008
+  02 51 0000         # r5 = tok
+  03 60 ^mnem_table  # r6 = table ptr
+  04 66 _mnem_table
+:lm_loop
+  0A 16 0000         # end if first byte == 0
+  0C 10 @lm_none
+  02 15 0000         # r1 = tok
+  02 26 0000         # r2 = entry name
+  0F E0 @streq
+  0D 10 @lm_hit
+  02 66 000C         # entry += 12
+  0F 00 @lm_loop
+:lm_hit
+  02 16 0000
+  0F 00 @lm_ret
+:lm_none
+  02 10 0000
+:lm_ret
+  08 EF 0000
+  08 5F 0004
+  08 6F 0008
+  02 FF 000C
+  0F 0E 0000
+
+# ======================== DATA & MNEMONIC TABLE ========================
+
+:s_byte
+  2E 62 79 74 65 00              # ".byte"
+:s_word
+  2E 77 6F 72 64 00              # ".word"
+:s_zero
+  2E 7A 65 72 6F 00              # ".zero"
+:s_align4
+  2E 61 6C 69 67 6E 34 00        # ".align4"
+:s_str
+  2E 73 74 72 00                 # ".str"
+
+# Mnemonic table: 12 bytes per entry
+#   [name: 8 bytes NUL-padded][fmt: 1][op: 1][aux1: 1][aux2: 1]
+:mnem_table
+  # R3 ALU instructions (fmt=01, op=01, aux1=00, aux2=func)
+  61 64 64 00 00 00 00 00  01 01 00 00   # add
+  73 75 62 00 00 00 00 00  01 01 00 01   # sub
+  6D 75 6C 00 00 00 00 00  01 01 00 02   # mul
+  64 69 76 00 00 00 00 00  01 01 00 03   # div
+  6D 6F 64 00 00 00 00 00  01 01 00 04   # mod
+  61 6E 64 00 00 00 00 00  01 01 00 05   # and
+  6F 72 00 00 00 00 00 00  01 01 00 06   # or
+  78 6F 72 00 00 00 00 00  01 01 00 07   # xor
+  73 68 6C 00 00 00 00 00  01 01 00 08   # shl
+  73 68 72 00 00 00 00 00  01 01 00 09   # shr
+  73 61 72 00 00 00 00 00  01 01 00 0A   # sar
+  65 71 00 00 00 00 00 00  01 01 00 0B   # eq
+  6E 65 00 00 00 00 00 00  01 01 00 0C   # ne
+  6C 74 00 00 00 00 00 00  01 01 00 0D   # lt
+  6C 65 00 00 00 00 00 00  01 01 00 0E   # le
+  67 74 00 00 00 00 00 00  01 01 00 0F   # gt
+  67 65 00 00 00 00 00 00  01 01 00 10   # ge
+
+  # I2 instructions (fmt=02, op=op)
+  61 64 64 69 00 00 00 00  02 02 00 00   # addi
+  6F 72 69 00 00 00 00 00  02 04 00 00   # ori
+  61 6E 64 69 00 00 00 00  02 05 00 00   # andi
+  73 68 6C 69 00 00 00 00  02 06 00 00   # shli
+  73 68 72 69 00 00 00 00  02 07 00 00   # shri
+  6C 64 77 00 00 00 00 00  02 08 00 00   # ldw
+  73 74 77 00 00 00 00 00  02 09 00 00   # stw
+  6C 64 62 00 00 00 00 00  02 0A 00 00   # ldb
+  73 74 62 00 00 00 00 00  02 0B 00 00   # stb
+
+  # I1 instructions (fmt=03)
+  6C 64 69 00 00 00 00 00  03 02 00 00   # ldi
+  6C 75 69 00 00 00 00 00  03 03 00 00   # lui
+
+  # MOV (fmt=04, op=02)
+  6D 6F 76 00 00 00 00 00  04 02 00 00   # mov
+
+  # BR2 branches (fmt=05)
+  62 65 71 00 00 00 00 00  05 0C 00 00   # beq
+  62 6E 65 00 00 00 00 00  05 0D 00 00   # bne
+  62 6C 74 00 00 00 00 00  05 0E 00 00   # blt
+
+  # J1 jumps (fmt=06, op=0F, aux1=rd)
+  6A 6D 70 00 00 00 00 00  06 0F 00 00   # jmp
+  63 61 6C 6C 00 00 00 00  06 0F 0E 00   # call
+
+  # SYS_RS / JR (fmt=07, op, aux1=rd, aux2=imm)
+  68 61 6C 74 00 00 00 00  07 00 00 00   # halt
+  70 75 74 63 00 00 00 00  07 00 00 02   # putc
+  70 75 74 65 72 72 00 00  07 00 00 03   # puterr
+  6A 6D 70 72 00 00 00 00  07 0F 00 00   # jmpr
+  63 61 6C 6C 72 00 00 00  07 0F 0E 00   # callr
+
+  # SYS_RD (fmt=08, op=00, aux2=1)
+  67 65 74 63 00 00 00 00  08 00 00 01   # getc
+
+  # RET (fmt=09)
+  72 65 74 00 00 00 00 00  09 0F 00 00   # ret
+
+  # Pseudo-ops: LA (fmt=0A), LI32 (fmt=0B)
+  6C 61 00 00 00 00 00 00  0A 00 00 00   # la
+  6C 69 33 32 00 00 00 00  0B 00 00 00   # li32
+
+  # End sentinel
+  00

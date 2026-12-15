@@ -1,0 +1,65 @@
+# Stage 0: hex0 (144 bytes = 36 fixed-width BootCPU-32 instructions)
+# Reads hex digits (0-9, A-F, a-f) from stdin, skips '#' comments to '\n'
+# and any non-hex characters, packs pairs of nibbles into bytes on stdout.
+#
+# Registers:
+#   r1  = current char / nibble
+#   r4  = high nibble shifted left by 4
+#   r5  = nibble toggle (0 = high, 1 = low)
+#   r6..r13 = ASCII boundary constants
+
+# --- Setup constants (idx 0..7) ---
+02 60 0023   # 00: ldi r6,  0x23 ('#')
+02 70 000A   # 04: ldi r7,  0x0A ('\n')
+02 80 0030   # 08: ldi r8,  0x30 ('0')
+02 90 003A   # 0C: ldi r9,  0x3A ('9'+1)
+02 A0 0041   # 10: ldi r10, 0x41 ('A')
+02 B0 0047   # 14: ldi r11, 0x47 ('F'+1)
+02 C0 0061   # 18: ldi r12, 0x61 ('a')
+02 D0 0067   # 1C: ldi r13, 0x67 ('f'+1)
+
+# --- main_loop (idx 8) ---
+00 10 0001   # 20: getc r1
+0E 10 0019   # 24: blt r1, r0, done (idx 35)
+0D 16 0004   # 28: bne r1, r6, not_comment (idx 15)
+
+# --- comment_loop (idx 11) ---
+00 10 0001   # 2C: getc r1
+0E 10 0016   # 30: blt r1, r0, done (idx 35)
+0D 17 FFFD   # 34: bne r1, r7, comment_loop (idx 11)
+0F 00 FFF9   # 38: jmp main_loop (idx 8)
+
+# --- not_comment (idx 15) ---
+0E 18 FFF8   # 3C: blt r1, r8,  main_loop (idx 8)
+0E 19 0005   # 40: blt r1, r9,  is_digit  (idx 22)
+0E 1A FFF6   # 44: blt r1, r10, main_loop (idx 8)
+0E 1B 0005   # 48: blt r1, r11, is_upper  (idx 24)
+0E 1C FFF4   # 4C: blt r1, r12, main_loop (idx 8)
+0E 1D 0005   # 50: blt r1, r13, is_lower  (idx 26)
+0F 00 FFF2   # 54: jmp main_loop (idx 8)
+
+# --- is_digit (idx 22) ---
+02 11 FFD0   # 58: addi r1, r1, -0x30
+0F 00 0003   # 5C: jmp emit (idx 27)
+
+# --- is_upper (idx 24) ---
+02 11 FFC9   # 60: addi r1, r1, -0x37
+0F 00 0001   # 64: jmp emit (idx 27)
+
+# --- is_lower (idx 26) ---
+02 11 FFA9   # 68: addi r1, r1, -0x57
+
+# --- emit (idx 27) ---
+0D 50 0003   # 6C: bne r5, r0, low_nib (idx 31)
+06 41 0004   # 70: shli r4, r1, 4
+02 50 0001   # 74: ldi r5, 1
+0F 00 FFE9   # 78: jmp main_loop (idx 8)
+
+# --- low_nib (idx 31) ---
+01 44 0106   # 7C: or r4, r4, r1
+00 04 0002   # 80: putc r4
+02 50 0000   # 84: ldi r5, 0
+0F 00 FFE5   # 88: jmp main_loop (idx 8)
+
+# --- done (idx 35) ---
+00 00 0000   # 8C: halt r0
