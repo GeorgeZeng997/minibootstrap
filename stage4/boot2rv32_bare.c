@@ -12,9 +12,8 @@
  *   0x0200BFF8 : CLINT mtime (lo/hi)
  *   0x00100000 : SiFive Test Finisher (0x5555 = PASS poweroff, (rc<<16)|0x3333 = FAIL)
  *
- * Memory map (RAM starts at 0x80000000 on QEMU virt):
- *   0x80000000 .. 0x80000053 : ELF32 header + 1 PT_LOAD PHDR
- *   0x80000054 .. 0x800007FF : M-mode runtime (startup, CLINT timer, ecall trap, scheduler, MMIO)
+ * Memory map (RAM starts at 0x80000000 on QEMU virt; ELF p_off=0x1000 -> p_paddr=0x80000000):
+ *   0x80000000 .. 0x800007FF : M-mode runtime (RT_START at 0x80000000, CLINT timer, ecall trap, scheduler, MMIO)
  *   0x80000800 .. 0x801FFDFF : Compiled RV32IM code (32B slot/insn) + embedded guest binary
  *   0x801FFE00 .. 0x801FFE7F : M-mode trap register save frame (29 words: x1, x5..x31, mepc)
  *   0x80200000 .. 0x802FFFFF : 1 MiB guest RAM (GUEST_MEM)
@@ -29,12 +28,13 @@
  */
 
 #define VADDR       0x80000000
+#define ELF_IMG_OFF 0x00001000
 #define CODE_OFF    0x00000800
 #define CODE_BASE   0x80000800
 #define GUEST_MEM   0x80200000
 #define TOTAL_MEM   0x00300000
 #define TRAP_FRAME  0x801FFE00
-#define RT_START    0x80000054
+#define RT_START    0x80000000
 
 char in_bin[98304];
 int in_len;
@@ -196,13 +196,15 @@ void emit_elf_header(int filesz) {
     put_u16(0); put_u16(0); put_u16(0);
 
     put_u32(1);          /* PT_LOAD */
-    put_u32(0);
+    put_u32(ELF_IMG_OFF);/* p_offset = 0x1000 so RT_START is loaded right at 0x80000000! */
     put_u32(VADDR);
     put_u32(VADDR);      /* p_paddr = 0x80000000 for QEMU bare-metal -kernel */
     put_u32(filesz);
     put_u32(TOTAL_MEM);
     put_u32(7);
     put_u32(0x1000);
+    pad_to(ELF_IMG_OFF);
+    out_pos = 0;         /* out_pos now tracks offset from VADDR (0x80000000) */
 }
 
 void emit_rt_start(int data_vaddr, int bin_len) {
